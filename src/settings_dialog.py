@@ -10,6 +10,7 @@ from src.waveforms import WAVEFORM_NAMES
 class FeedbackSettingsEditor:
     def __init__(self, parent, store, is_running, on_saved=lambda: None, *, compact=False):
         self.store, self.is_running, self.on_saved = store, is_running, on_saved
+        self.hp_rules_configured = getattr(store, "hp_rules_configured", False) is True
         self.window = parent.winfo_toplevel()
         from src.ui_theme import themed_container
         outer = self.frame = themed_container(parent, padding=12) if isinstance(parent, tk.Toplevel) else ttk.Frame(parent, padding=12)
@@ -25,14 +26,17 @@ class FeedbackSettingsEditor:
                                     state="readonly", width=14)
         self.mode_box.pack(side="left")
         self.mode_box.bind("<<ComboboxSelected>>", lambda event: self.update_enabled())
-        ttk.Label(outer, text="双通道共用波形，强度分别计算").pack(anchor='w', pady=3)
+        channel_hint = ("在主界面打开「HP 反馈」调整低血量和掉血提示。"
+                        if self.hp_rules_configured else "双通道共用波形，强度分别计算")
+        ttk.Label(outer, text=channel_hint).pack(anchor="w", pady=3)
         table = ttk.Frame(outer)
         table.pack(fill="x")
         for column, title in enumerate(("反馈类型", "波形模板", "A 强度", "B 强度")):
             ttk.Label(table, text=title).grid(row=0, column=column, sticky="w", padx=5, pady=5)
         self.variables, self.wave_boxes, self.strength_boxes = {}, [], {"A": [], "B": []}
         self.wave_ids = {label: key for key, label in WAVEFORM_NAMES.items()}
-        for index, (event, label, *_rest) in enumerate(EVENTS, 1):
+        events = [item for item in EVENTS if not self.hp_rules_configured or item[0] != "low_health"]
+        for index, (event, label, *_rest) in enumerate(events, 1):
             ttk.Label(table, text=label).grid(row=index, column=0, sticky="w", padx=5, pady=6 if compact else 8)
             wave_var = self.variables[f"{event}_waveform"] = tk.StringVar()
             box = ttk.Combobox(table, values=list(self.wave_ids), textvariable=wave_var, state="readonly", width=18 if compact else 25)
@@ -45,14 +49,15 @@ class FeedbackSettingsEditor:
                 self.strength_boxes[channel].append(spin)
         table.columnconfigure(1, weight=1)
         threshold = ttk.Frame(outer)
-        threshold.pack(fill="x", pady=(12, 0))
         ttk.Label(threshold, text="残血／濒死触发血量：").pack(side="left", padx=5)
         self.threshold = tk.StringVar()
         self.threshold_box = ttk.Spinbox(threshold, from_=0, to=100, increment=1,
                                         textvariable=self.threshold, width=8)
         self.threshold_box.pack(side="left")
         ttk.Label(threshold, text="%（0% 关闭此反馈）").pack(side="left", padx=5)
-        ttk.Label(outer, text="低于此血量持续反馈；这是血量门槛，不是 A/B 输出强度。", wraplength=510 if compact else 730).pack(anchor="w", pady=4)
+        if not self.hp_rules_configured:
+            threshold.pack(fill="x", pady=(12, 0))
+            ttk.Label(outer, text="低于此血量持续反馈；这是血量门槛，不是 A/B 输出强度。", wraplength=510 if compact else 730).pack(anchor="w", pady=4)
         death = ttk.Frame(outer)
         death.pack(fill="x", pady=(6, 0))
         ttk.Label(death, text="死亡反馈模式：").pack(side="left", padx=5)
@@ -72,7 +77,11 @@ class FeedbackSettingsEditor:
             self.strength_boxes[channel].append(spin)
         self.hint = tk.StringVar()
         ttk.Label(outer, textvariable=self.hint, wraplength=510 if compact else 730).pack(anchor="w", pady=6)
-        ttk.Label(outer, text="受伤实际强度 = 基准 × 累计掉血比例；各反馈可叠加但不超过各路上限。\n强度 0 表示不贡献该项强度。残血门槛默认 75%，可自定义；等于门槛不触发。",
+        explanation = ("肢体反馈以受伤反馈强度为基准。强度 0 表示静默。"
+                       if self.hp_rules_configured else
+                       "受伤实际强度 = 基准 × 累计掉血比例；各反馈可叠加但不超过各路上限。\n"
+                       "强度 0 表示不贡献该项强度。残血门槛默认 75%，可自定义；等于门槛不触发。")
+        ttk.Label(outer, text=explanation,
                   wraplength=510 if compact else 730).pack(anchor="w", pady=6)
         buttons = ttk.Frame(outer)
         buttons.pack(side="bottom", fill="x", pady=(8, 0))
@@ -128,8 +137,9 @@ class FeedbackSettingsEditor:
 
     def save(self):
         try:
-            values = {key: self.wave_ids[var.get()] if key.endswith("_waveform") else var.get()
-                      for key, var in self.variables.items()}
+            values = dict(self.store.values)
+            values.update({key: self.wave_ids[var.get()] if key.endswith("_waveform") else var.get()
+                           for key, var in self.variables.items()})
             values["channel_mode"] = self.mode_labels[self.mode.get()]
             self.store.save(values, running=self.is_running(), trigger_settings={THRESHOLD_KEY: self.threshold.get(),
                              DEATH_MODE_KEY: DEATH_MODE_LABELS[self.death_mode.get()]})

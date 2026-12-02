@@ -1,0 +1,67 @@
+{
+  "schema": "native_state/status_source_schema/v1",
+  "build": "26568081",
+  "generated": "2026-11-15",
+  "claim": "Schema only. No current-build active-status instance is present. The default source returns no readings; the seven active statuses stay unknown.",
+  "states": [
+    {"key": "arm_left_injury", "source": "zone_health", "external_active_source": false},
+    {"key": "arm_right_injury", "source": "zone_health", "external_active_source": false},
+    {"key": "leg_left_injury", "source": "zone_health", "external_active_source": false},
+    {"key": "leg_right_injury", "source": "zone_health", "external_active_source": false},
+    {"key": "chest_bleed", "source": "active_status_source", "external_active_source": true},
+    {"key": "gas", "source": "active_status_source", "external_active_source": true},
+    {"key": "bug_poison", "source": "active_status_source", "external_active_source": true},
+    {"key": "fire", "source": "active_status_source", "external_active_source": true},
+    {"key": "slow", "source": "active_status_source", "external_active_source": true},
+    {"key": "stun", "source": "active_status_source", "external_active_source": true},
+    {"key": "drowning", "source": "active_status_source", "external_active_source": true},
+    {"key": "stim_heal", "source": "num_stims+flags", "external_active_source": false}
+  ],
+  "active_status_source": {
+    "keys": ["chest_bleed", "gas", "bug_poison", "fire", "slow", "stun", "drowning"],
+    "default_implementation": "UnavailableStatusSource",
+    "dump_schema": "native_state/active_status_dump/v2",
+    "allowed_source": "authorized_offline_dump",
+    "required_fields": [
+      "schema",
+      "build",
+      "source",
+      "complete_snapshot",
+      "owner_id",
+      "avatar_generation",
+      "session_id",
+      "raw_snapshot_sha256",
+      "provenance",
+      "mapping",
+      "samples"
+    ],
+    "provenance_required": [
+      "kind",
+      "tool",
+      "run_id",
+      "captured_at",
+      "build",
+      "game_exe_sha256",
+      "game_dll_sha256",
+      "layout_verified",
+      "complete_snapshot",
+      "normalizer",
+      "mapping_verified_by",
+      "mapping_evidence"
+    ],
+    "sample_fields": ["t", "seq", "complete", "owner_id", "avatar_generation", "session_id", "active", "raw_entries"],
+    "raw_entry_fields": ["id", "on", "ends", "clock"],
+    "mapping_rule": "exactly seven target keys; each has ids[], verified:true and evidence; names are never accepted",
+    "name_policy": "normalized target keys only; Bleed is not chest_bleed, Choked/Submerged are not drowning, and Gas/Poison/Fire/Slowed/Stun names are not target-state keys",
+    "forbidden_inference": [
+      "HP delta",
+      "heal after stim",
+      "movement speed",
+      "static status table as active",
+      "old-build RVA or status id",
+      "guessed field or status name",
+      "screenshot/visual/CNN"
+    ],
+    "current_build_verdict": "no active-status source is available in Chef 1.5.3 or a supported current Bingus loader; all seven remain unknown"
+  }
+}

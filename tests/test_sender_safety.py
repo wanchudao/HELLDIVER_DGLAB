@@ -199,6 +199,57 @@ def test_independent_tick_expires_all_layers_when_frames_stop(rig):
     assert sender._mixer.pulses == {}
 
 
+def test_dual_channel_clear_waits_once_before_wave_replacement_and_stop(rig, monkeypatch):
+    from src.feedback_mixer import RuleLayer
+
+    monkeypatch.setattr(sender, "_mixer", FeedbackMixer({"sender": {"channel_mode": "both"}}))
+    first = RuleLayer("custom", 8, 9, "weak_pulse", "weak_pulse")
+    second = RuleLayer("custom", 8, 9, "heal_pulse", "heal_pulse")
+    assert sender.update_continuous(low_health=False, healing=False, hp=1, rule_layers=(first,))["dispatched"]
+
+    waits = []
+    monkeypatch.setattr(sender.time, "sleep", lambda duration: waits.append((duration, len(rig.socket.messages))))
+    rig.socket.messages.clear()
+    assert sender.update_continuous(low_health=False, healing=False, hp=1, rule_layers=(second,))["dispatched"]
+    assert waits == [(sender.STOP_CLEAR_TO_ZERO_DELAY, 2)]
+    messages = [row["message"] for row in rig.socket.messages]
+    assert messages[:2] == ["clear-1", "clear-2"]
+    assert messages[2].startswith("pulse-A:") and messages[3].startswith("pulse-B:")
+
+    rig.socket.messages.clear()
+    waits.clear()
+    sender.stop_output()
+    assert waits == [(sender.STOP_CLEAR_TO_ZERO_DELAY, 2)]
+    assert [row["message"] for row in rig.socket.messages[:2]] == ["clear-1", "clear-2"]
+    assert [(row["channel"], row["strength"]) for row in rig.socket.messages[2:]] == [(1, 0), (2, 0)]
+
+
+def test_priority_writes_only_the_winner_when_builtin_and_custom_start_on_same_frame(rig, monkeypatch):
+    from src.feedback_mixer import FramePulse, RuleLayer
+    from src.playback_priority import default_playback_priority
+    from src.waveforms import WAVEFORM_V3
+
+    config = default_playback_priority()
+    config["enabled"] = True
+    config["A"]["strength"] = "priority"
+    config["A"]["rules"]["builtin.hp_drop"] = {"priority": 700, "interruption": "remaining"}
+    config["A"]["rules"]["custom"] = {"priority": 100, "interruption": "skip"}
+    monkeypatch.setattr(sender, "_mixer", FeedbackMixer({"playback_priority": config}))
+    custom = RuleLayer("custom", 8, 0, "heal_pulse", "heal_pulse", until=rig.clock.now + 1)
+    drop = FramePulse("injury_pulse", "builtin.hp_drop", 18, 0, .4, True)
+    assert sender.update_continuous(low_health=True, healing=False, hp=.5,
+                                    rule_layers=(custom,), frame_pulses=(drop,))["dispatched"]
+    assert nonzero_strengths(rig) == [18]
+    waves = [json.loads(row["message"].split(":", 1)[1]) for row in rig.socket.messages
+             if row["message"].startswith("pulse-A:")]
+    assert waves == [WAVEFORM_V3["weak_pulse"]]
+    assert sender.ui_output_snapshot()["playback"]["A"] == "builtin.hp_drop"
+    rig.clock.now += .5
+    assert sender.update_continuous(low_health=True, healing=False, hp=.5, rule_layers=(custom,))["dispatched"]
+    assert nonzero_strengths(rig) == [18, 10]
+    assert sender.ui_output_snapshot()["playback"]["A"] == "builtin.hp_low"
+
+
 def test_old_timer_cannot_stop_new_action_or_remove_its_timer(rig):
     sender.send_action("injury_pulse")
     old = sender._safety_timers["A"]
@@ -545,6 +596,37 @@ def test_selected_official_wave_bytes_reach_both_channels(rig, monkeypatch, wave
     waves = [m["message"] for m in rig.socket.messages if m["message"].startswith("pulse-")]
     assert {m[6] for m in waves} == {"A", "B"}
     assert all(json.loads(m.split(":", 1)[1]) == sender.WAVEFORM_V3[wave] for m in waves)
+
+
+def test_hp_mix_keeps_other_channel_wave_running_and_expires_drop_on_time(rig, monkeypatch):
+    from src.feedback_mixer import action_profiles
+
+    a = dict(strength="sum", waveform="priority", low_priority=0, drop_priority=1,
+             exclusive="none", low_wave="weak_pulse", drop_wave="official_combo")
+    b = dict(a, strength="max", waveform="max", low_wave="official_tide", drop_wave="official_taps")
+    config = {"sender": {"channel_mode": "both", "max_strength": 25}, "hp_mix": {"A": a, "B": b}}
+    monkeypatch.setattr(sender, "_mixer", FeedbackMixer(config))
+    monkeypatch.setattr(sender, "ACTION_PROFILES", action_profiles(config))
+
+    def update_low():
+        assert sender.update_continuous(low_health=True, healing=False, hp=.5,
+                                        low_health_strengths=(10, 12))["dispatched"]
+
+    update_low()
+    start = len(rig.socket.messages)
+    assert sender.send_action("injury_pulse", strength=18, strength_b=6, duration=.65)["dispatched"]
+    assert sender._rendered_output.strength == 25
+    assert sender._rendered_output_b.strength == 12
+    waves = [m["message"] for m in rig.socket.messages[start:] if m["message"].startswith("pulse-")]
+    assert len(waves) == 1 and waves[0].startswith("pulse-A:")
+    assert json.loads(waves[0].split(":", 1)[1]) == sender.WAVEFORM_V3["official_combo"]
+    rig.clock.now += .6
+    update_low()
+    assert sender._rendered_output.strength == 25
+    rig.clock.now += .06
+    next(iter(sender._safety_timers.values())).fire()
+    assert (sender._rendered_output.strength, sender._rendered_output.waveform) == (10, "weak_pulse")
+    assert (sender._rendered_output_b.strength, sender._rendered_output_b.waveform) == (12, "official_tide")
 
 
 def test_channel_zero_does_not_cancel_other_channel_layers_or_tick(rig, monkeypatch):

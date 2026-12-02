@@ -49,3 +49,9 @@ screenshots/video/
 screenshots/20260913/
 screenshots/v03_reports/
 **/v03_video_reports/
+
+# Native preview settings and locally supplied game imagery
+/experiments/native_state_monitor/native_settings.json
+/experiments/native_state_monitor/native_settings.json.*.tmp
+/experiments/native_state_monitor/branding.png
+/experiments/native_state_monitor/icon_cnn/templates/

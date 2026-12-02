@@ -66,9 +66,10 @@ def _get_lan_ip() -> str:
 class _DglabWSClient:
     """DG-LAB SOCKET v2 WebSocket 长连接客户端（内部类）。"""
 
-    def __init__(self, ws_url: str, *, qr_host=None):
+    def __init__(self, ws_url: str, *, qr_host=None, qr_callback=None):
         self._ws_url = ws_url
         self._qr_host = validate_advertised_ipv4(qr_host) if qr_host is not None else None
+        self._qr_callback = qr_callback
         self.client_id: Optional[str] = None
         self.target_id: Optional[str] = None
         self._ws = None
@@ -298,6 +299,12 @@ class _DglabWSClient:
     # ── QR 码 ──
 
     def _show_qrcode(self, url: str):
+        if self._qr_callback is not None:
+            try:
+                self._qr_callback(url)
+            except Exception:
+                logger.exception("dglab ws: QR callback failed")
+            return
         try:
             import qrcode
             img = qrcode.make(url)
@@ -352,6 +359,7 @@ _safety_timers: dict[str, threading.Timer] = {}
 # 发送、停止及 timer 回调必须作为完整事务串行；cancel() 不能撤销已开始的回调。
 _timer_lock = threading.RLock()
 _operation_generation = 0
+_pair_generation = 0
 _channel_generation = {"A": 0, "B": 0}
 _mixer = FeedbackMixer({})
 _rendered_output = MixedOutput()
@@ -364,7 +372,7 @@ _next_waveform_at_b = 0.0
 # Public API
 # ════════════════════════════════════════════════════════════════
 
-def init_sender(config: dict) -> _DglabWSClient:
+def init_sender(config: dict, *, qr_callback=None) -> _DglabWSClient:
     """初始化 sender（由 trigger.py 调用）。非阻塞，后台连接。"""
     global _client, _mixer
 
@@ -377,6 +385,8 @@ def init_sender(config: dict) -> _DglabWSClient:
         )
 
     sender_cfg = config.get("sender", {})
+    if qr_callback is not None and not callable(qr_callback):
+        raise ValueError("qr_callback must be callable")
     ws_host = sender_cfg.get("ws_host", "127.0.0.1")
     ws_port = int(sender_cfg.get("ws_port", 9999))
     ws_url = f"ws://{ws_host}:{ws_port}"
@@ -393,7 +403,7 @@ def init_sender(config: dict) -> _DglabWSClient:
         ACTION_PROFILES.clear()
         ACTION_PROFILES.update(profiles)
         _mixer = mixer
-        _client = _DglabWSClient(ws_url, qr_host=qr_host)
+        _client = _DglabWSClient(ws_url, qr_host=qr_host, qr_callback=qr_callback)
         _client.start()
         client = _client
     logger.info("dglab sender: initialized  ws_url=%s", ws_url)
@@ -404,6 +414,12 @@ def is_paired() -> bool:
     """是否已与 APP 配对成功。（供 test_pairing.py 等外部使用）"""
     client = _client
     return client is not None and client.is_paired()
+
+
+def pairing_token() -> int | None:
+    """Read-only pairing epoch; changes across disconnects and new binds."""
+    with _timer_lock:
+        return _pair_generation if _client is not None and _client.is_paired() else None
 
 
 def wait_for_pair(timeout: float = 120) -> bool:
@@ -421,7 +437,9 @@ def wait_for_pair(timeout: float = 120) -> bool:
     return False
 
 
-def send_action(action: str, payload: Optional[dict] = None) -> dict:
+def send_action(action: str, payload: Optional[dict] = None, *,
+                strength=None, strength_b=None, duration=None, pair_token=None,
+                restart_waveform=True, playback_identity=None) -> dict:
     """加入短脉冲层；injury 的 damage_pct 按累计伤害比例缩放配置上限。"""
     # 在等待发送锁前取快照：stop_output 之前排队的调用之后也不能复活。
     operation = _operation_generation
@@ -436,6 +454,18 @@ def send_action(action: str, payload: Optional[dict] = None) -> dict:
         return {"dispatched": False, "action": action, "mode": "dglab",
                 "error": f"unknown action: {action}"}
 
+    profile = dict(profile)
+    try:
+        for key, value, minimum, maximum in (
+                ("strength", strength, 0, 100),
+                ("strength_b", strength_b, 0, 100),
+                ("duration", duration, .01, 60)):
+            if value is not None:
+                profile[key] = bounded_number(value, key, minimum, maximum)
+    except ValueError as exc:
+        return {"dispatched": False, "action": action, "mode": "dglab",
+                "error": str(exc)}
+
     waveform_name = profile["waveform"]
     waveform = WAVEFORM_V3.get(waveform_name, [])
     # 必须在升强度前确认存在波形，避免配置错误后只升强度却没有 safety timer。
@@ -447,7 +477,8 @@ def send_action(action: str, payload: Optional[dict] = None) -> dict:
                 "error": "action channel does not match this session"}
 
     with _timer_lock:
-        if client is not _client or operation != _operation_generation:
+        if (client is not _client or operation != _operation_generation
+                or (pair_token is not None and pair_token != _pair_generation)):
             return {"dispatched": False, "action": action, "mode": "dglab",
                     "error": "action cancelled by stop or reconnect"}
         if not client.is_paired():
@@ -470,16 +501,17 @@ def send_action(action: str, payload: Optional[dict] = None) -> dict:
                 _mixer.add_pulse(action, strength=profile["strength"],
                                  strength_b=profile["strength_b"],
                                  duration=profile["duration"], waveform=waveform_name,
-                                 damage_pct=(payload or {}).get("damage_pct", 1.0), now=now)
-            if not _render_feedback_locked(client, now,
-                    restart_waveform=action == _mixer.dominant_action(now)):
+                                 damage_pct=(payload or {}).get("damage_pct", 1.0), now=now,
+                                 playback_identity=playback_identity)
+            restart_channels = (_mixer.restart_channels(action, now, playback_identity=playback_identity)
+                                if restart_waveform else ())
+            if not _render_feedback_locked(client, now, restart_channels=restart_channels):
                 raise RuntimeError("feedback send failed")
             _ensure_feedback_timer_locked(client)
         except Exception as exc:
             logger.error("dglab sender: action %s failed: %s", action, exc)
             _invalidate_actions_locked()
-            for ch in ("A", "B"):
-                _stop_channel(ch, client)
+            _stop_channels(client)
             return {"dispatched": False, "action": action, "mode": "dglab",
                     "error": str(exc)}
 
@@ -489,37 +521,58 @@ def send_action(action: str, payload: Optional[dict] = None) -> dict:
     return {"dispatched": True, "action": action, "mode": "dglab"}
 
 
-def update_continuous(*, low_health: bool, healing: bool, hp: float, death_active: bool = False) -> dict:
+def update_continuous(*, low_health: bool, healing: bool, hp: float, death_active: bool = False,
+                      limb_zero: bool = False, limb_zero_strength=None,
+                      limb_zero_strength_b=None, pair_token=None, low_health_strengths=None,
+                      rule_layers=(), cancelled_rule_ids=(), frame_pulses=()) -> dict:
     """有效帧续租；到期后的独立 tick 发起清零，网络操作另受有限 I/O 超时约束。"""
     operation = _operation_generation
     client = _client
     with _timer_lock:
         if (client is None or client is not _client or operation != _operation_generation
+                or (pair_token is not None and pair_token != _pair_generation)
                 or not client.is_paired()):
             return {"dispatched": False, "mode": "dglab", "error": "not paired or cancelled"}
         try:
             now = time.monotonic()
+            if limb_zero_strength is not None:
+                _mixer.limb_zero_strength = bounded_number(
+                    limb_zero_strength, "limb_zero_strength", 0, 100)
+            if limb_zero_strength_b is not None:
+                _mixer.limb_zero_strength_b = bounded_number(
+                    limb_zero_strength_b, "limb_zero_strength_b", 0, 100)
             _mixer.update_continuous(low_health=low_health, healing=healing, hp=hp, now=now,
-                                     death_active=death_active)
-            if not _render_feedback_locked(client, now):
+                                     death_active=death_active, limb_zero=limb_zero,
+                                     low_health_strengths=low_health_strengths,
+                                     rule_layers=rule_layers, cancelled_rule_ids=cancelled_rule_ids)
+            _mixer.add_frame_pulses(frame_pulses, now)
+            restart_ids = {pulse.identity for pulse in frame_pulses if pulse.restart}
+            if not _render_feedback_locked(client, now, restart_rule_ids=restart_ids):
                 raise RuntimeError("feedback send failed")
             _ensure_feedback_timer_locked(client)
         except Exception as exc:
             logger.error("dglab sender: continuous feedback failed: %s", exc)
             _invalidate_actions_locked()
-            for ch in ("A", "B"):
-                _stop_channel(ch, client)
+            _stop_channels(client)
             return {"dispatched": False, "mode": "dglab", "error": str(exc)}
     return {"dispatched": True, "mode": "dglab"}
+
+
+def clear_rule_layers(identities, *, pair_token):
+    """Revoke unavailable source output without renewing the native frame lease."""
+    with _timer_lock:
+        client = _client
+        if client is None or pair_token != _pair_generation or not client.is_paired():
+            return False
+        _mixer.clear_rule_layers(identities)
+        return _render_feedback_locked(client, time.monotonic())
 
 
 def stop_output():
     """暂停输出：作废排队动作和旧 timer，清 A/B 队列并归零，保留配对。"""
     with _timer_lock:
         _invalidate_actions_locked()
-        client = _client
-        for ch in ("A", "B"):
-            _stop_channel(ch, client)
+        _stop_channels(_client)
     logger.info("dglab sender: output stopped (connection retained)")
 
 
@@ -530,8 +583,7 @@ def safe_stop():
     with _timer_lock:
         _invalidate_actions_locked()
         client = _client
-        for ch in ("A", "B"):
-            _stop_channel(ch, client)
+        _stop_channels(client)
         _client = None
     # 不持有发送锁等待 close，避免 close 回调清理时相互等待。
     if client is not None:
@@ -563,25 +615,28 @@ def _invalidate_actions_locked():
 
 
 def _invalidate_client_actions(client):
+    global _pair_generation
     with _timer_lock:
         if client is _client:
+            _pair_generation += 1
             _invalidate_actions_locked()
 
 
 def _prepare_pair(client) -> bool:
     """新配对/重配对不继承旧输出：先清两路，再开放 is_paired。"""
+    global _pair_generation
     with _timer_lock:
         if client is not _client:
             return False
+        _pair_generation += 1
         _invalidate_actions_locked()
         with client._lock:
             pair = (client.client_id, client.target_id)
-        ok_a = _stop_channel("A", client, allow_unready=True)
-        ok_b = _stop_channel("B", client, allow_unready=True)
+        cleared = _stop_channels(client, allow_unready=True)
         with client._lock:
             if (client.client_id, client.target_id) != pair or client._should_stop:
                 return False
-            client._paired_ready = ok_a and ok_b
+            client._paired_ready = cleared
             return client._paired_ready
 
 
@@ -606,9 +661,12 @@ def ui_output_snapshot():
         client = _client
         # Avoid the socket lock: a status label must never wait behind a send.
         connected = bool(client and client._paired_ready and not client._should_stop)
-        return {"connected": connected,
-                "strengths": {ch: value if owner is client and connected else None
-                              for ch, (owner, value) in _ui_strengths.items()}}
+        snapshot = {"connected": connected,
+                    "strengths": {ch: value if owner is client and connected else None
+                                  for ch, (owner, value) in _ui_strengths.items()}}
+        if connected and (selection := _mixer.playback_selected()):
+            snapshot["playback"] = selection
+        return snapshot
     finally:
         _timer_lock.release()
 
@@ -622,17 +680,21 @@ def _clear_channel(channel_letter: str, client=None,
                             allow_unready=allow_unready)
 
 
-def _stop_channel(channel_letter: str, client=None, *, allow_unready: bool = False) -> bool:
+def _stop_channels(client, *, allow_unready: bool = False) -> bool:
     if client is None or (not allow_unready and not client.is_paired()):
         return False
-    cleared = _clear_channel(channel_letter, client, allow_unready=allow_unready)
+    cleared = {ch: _clear_channel(ch, client, allow_unready=allow_unready) for ch in ("A", "B")}
+    # A/B 的接收队列独立，共用一次等待仍满足每路 clear 到归零的间隔。
     time.sleep(STOP_CLEAR_TO_ZERO_DELAY)
-    zeroed = _send_strength(channel_letter, 0, client, allow_unready=allow_unready)
-    if cleared and zeroed:
-        logger.info("dglab sender: stopped channel %s", channel_letter)
-    else:
-        logger.error("dglab sender: channel %s stop could not be confirmed sent", channel_letter)
-    return cleared and zeroed
+    stopped = True
+    for ch, success in cleared.items():
+        zeroed = _send_strength(ch, 0, client, allow_unready=allow_unready)
+        if success and zeroed:
+            logger.info("dglab sender: stopped channel %s", ch)
+        else:
+            logger.error("dglab sender: channel %s stop could not be confirmed sent", ch)
+            stopped = False
+    return stopped
 
 
 def _stop_channel_and_cleanup(channel_letter: str, generation: int, client):
@@ -649,36 +711,41 @@ def _stop_channel_and_cleanup(channel_letter: str, generation: int, client):
         except Exception:
             logger.exception("dglab sender: feedback tick failed; requesting zero")
             _invalidate_actions_locked()
-            for ch in ("A", "B"):
-                _stop_channel(ch, client)
+            _stop_channels(client)
 
 
-def _render_feedback_locked(client, now: float, *, restart_waveform: bool = False) -> bool:
-    """两路独立投影同一事件节奏；一条归零不会抹去另一条的合成层。"""
+def _render_feedback_locked(client, now: float, *, restart_channels=(), restart_rule_ids=()) -> bool:
+    """Send each channel's selected strength and waveform."""
     global _rendered_output, _next_waveform_at
     global _rendered_output_b, _next_waveform_at_b
+    previous_rules = _mixer.playback_selected()
     outputs = _mixer.outputs(now)
+    selected_rules = _mixer.playback_selected()
     previous = {"A": _rendered_output, "B": _rendered_output_b}
     deadlines = {"A": _next_waveform_at, "B": _next_waveform_at_b}
+    changed = {ch for ch, output in outputs.items()
+               if output.waveform != previous[ch].waveform or ch in restart_channels
+               or selected_rules.get(ch) in restart_rule_ids
+               or (selected_rules.get(ch) and selected_rules.get(ch) != previous_rules.get(ch))}
+    before_write = [ch for ch in outputs if previous[ch].strength > 0
+                    and (ch in changed or not outputs[ch].strength)]
+    if before_write:
+        if not all(_clear_channel(ch, client) for ch in before_write):
+            return False
+        time.sleep(STOP_CLEAR_TO_ZERO_DELAY)
     for ch, output in outputs.items():
         old = previous[ch]
         if output.strength == 0:
-            if old.strength > 0 and not _stop_channel(ch, client):
+            if old.strength > 0 and not _send_strength(ch, 0, client):
                 return False
             deadlines[ch] = 0.0
             continue
         waveform = WAVEFORM_V3.get(output.waveform)
         if not waveform:
             return False
-        # 相同强度/波形的两次受伤仍应重启模板。
-        changed = output.waveform != old.waveform or restart_waveform
-        if changed and old.strength > 0:
-            if not _clear_channel(ch, client):
-                return False
-            time.sleep(STOP_CLEAR_TO_ZERO_DELAY)
         if output.strength != old.strength and not _send_strength(ch, output.strength, client):
             return False
-        if changed or now >= deadlines[ch]:
+        if ch in changed or now >= deadlines[ch]:
             # 原生 pulse 单份发送，不启用后端循环，完整模板按其实际长度续播。
             message = f"pulse-{ch}:{json.dumps(waveform, separators=(',', ':'))}"
             if not client.send_json({"type": 4, "message": message}):
@@ -686,7 +753,7 @@ def _render_feedback_locked(client, now: float, *, restart_waveform: bool = Fals
             deadlines[ch] = time.monotonic() + len(waveform) * 0.1
     _rendered_output, _rendered_output_b = outputs["A"], outputs["B"]
     _next_waveform_at, _next_waveform_at_b = deadlines["A"], deadlines["B"]
-    if not any(value.strength for value in outputs.values()):
+    if not any(value.strength for value in outputs.values()) and not _mixer.playback_enabled:
         _invalidate_actions_locked()
     return True
 
