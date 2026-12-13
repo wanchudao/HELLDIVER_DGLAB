@@ -29,23 +29,34 @@ def rule(identity, conditions, **options):
 
 
 class CustomRuleTests(unittest.TestCase):
-    def test_tier_zero_requires_same_part_currently_confirmed(self):
-        def values(parts, *, held_parts=(), readable=True):
-            state = HudState(valid=True, levels=(3, 0, 0, 3, 3),
-                             icon_observation=dict(valid=readable, readable=readable,
-                                                   red_confirmed=True, parts=parts, held_parts=held_parts))
-            return observations(state)
+    def test_retired_tier_disables_entire_saved_rule_while_preserving_other_rules(self):
+        old = rule("old", [condition("limb.arm_left.tier", 0), condition("hp.value", 10)],
+                   logic="any", enabled=True)
+        current = rule("new", [condition("hp.value", 10)])
+        self.assertFalse(any(k.endswith(".tier") for k in available_fields()))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "old.json"
+            path.write_text(json.dumps(dict(feedback_rules=[old, current])), encoding="utf-8")
+            settings = native_settings.load(path)
+            native_settings.save(path, settings)
+            saved, other = native_settings.load(path)["feedback_rules"]
+        self.assertEqual(saved["conditions"], old["conditions"])
+        self.assertFalse(saved["enabled"])
+        self.assertTrue(other["enabled"])
+        engine = FeedbackRules([old, current])
+        _, events = engine.update({"hp.value": 10, "limb.arm_left.tier": 0}, 0)
+        self.assertEqual([event.reason for event in events], ["new"])
 
-        left = "limb.arm_left.tier"
-        right = "limb.arm_right.tier"
-        self.assertNotIn(left, values(("arm_right",)))
-        self.assertEqual(values(("arm_right",))[right], 0)
-        self.assertNotIn(left, values(("arm_left",), held_parts=("arm_left",)))
-        self.assertNotIn(left, values(("arm_left",), readable=False))
-        qualified = FeedbackRules([rule("zero", [condition(left, 0)])])
-        self.assertEqual(qualified.update(values(("arm_right",)), 0)[0], ())
-        self.assertEqual(len(qualified.update(values(("arm_left",)), .1)[0]), 1)
-        self.assertEqual(qualified.update(values(("arm_right",)), .2)[0], ())
+    def test_zero_tier_never_synthesizes_a_break_and_arm_icons_are_independent(self):
+        for parts, held, readable in [(("arm_left",), (), True), (("arm_left",), ("arm_left",), True),
+                                      (("arm_right",), (), False), ((), (), True)]:
+            state = HudState(valid=True, levels=(0, 0, 0, 0, 0),
+                             icon_observation=dict(valid=readable, readable=readable,
+                                                   red_confirmed=True, parts=parts, held_parts=held))
+            values = observations(state)
+            self.assertFalse(any(k.endswith(".tier") for k in values))
+            self.assertNotIn("limb.leg_break", values)
+            self.assertEqual(values.get("limb.arm_left.icon") is True, bool(readable and parts and not held))
 
     def test_delayed_enter_uses_false_to_true_and_cancels_on_unknown(self):
         engine = FeedbackRules([rule("low_stamina", [condition("stamina.percent", 15, "lt")],

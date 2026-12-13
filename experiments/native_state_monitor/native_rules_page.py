@@ -40,7 +40,7 @@ _EXAMPLES = {
     "hp": ("hp.percent", "lt", 25, "sustain", "低血量提示"),
     "stamina": ("stamina.percent", "lt", 20, "sustain", "体力不足"),
     "stim": ("stim.count", "eq", 1, "enter", "仅剩一针"),
-    "limb": ("limb.arm_left.icon", "eq", True, "enter", "左臂 DEBUFF"),
+    "limb": ("limb.leg_break", "eq", "both", "sustain", "双腿断伤"),
     "death": ("player.dead", "eq", True, "enter", "死亡提示"),
     "weapon": ("weapon.recoilless.chamber_empty", "eq", True, "enter", "无后坐力炮空膛"),
 }
@@ -456,7 +456,10 @@ class CustomRulesPage(ttk.Frame):
                 rule[key] = float(values[key])
             except ValueError:
                 raise ValueError(f"{label}需要填写有效数字。") from None
-        return validate_rules([rule])[0]
+        validated = validate_rules([rule])[0]
+        if rule["enabled"] and not validated["enabled"]:
+            raise ValueError("旧损伤档位已停用。请改用断腿状态或已确认的部位图标。")
+        return validated
 
     def save_rule(self):
         if self._draft is None or self.app.is_running() or getattr(self.app, "guide_running", False):

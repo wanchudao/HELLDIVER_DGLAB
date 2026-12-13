@@ -22,42 +22,22 @@ def obs(**kw):
 
 
 class RenderTests(unittest.TestCase):
-    def test_modes(self) -> None:
-        state = HudState(hp_pct=80.0, stamina_pct=73.0,
-                         levels=(3, 3, 2, 1, 0), valid=True)
-        self.assertIn("LA 3", render(state, "standard"))
-        self.assertIn("HP80", render(state, "compact"))
-        self.assertIn("L3 R2", render(state, "streamer").replace("L3", "L3"))
-        self.assertIn("R0*", render(state, "streamer"))
-
-    def test_visual_icons_remain_confirmed_without_legacy_estimate_markers(self) -> None:
-        from limb_estimate import LimbEstimator
-        estimator = LimbEstimator()
-        estimator.update(session="s", generation=1, hp=125, max_hp=125,
-                         levels=(3, 3, 3, 3, 3), dead=False)
-        frame = estimator.update(session="s", generation=1, hp=39, max_hp=125,
-                                 levels=(3, 3, 3, 0, 0), dead=False)
-        state = HudState(hp_pct=31.2, stamina_pct=100, levels=(3, 3, 3, 0, 0),
-                         valid=True, limb_est=frame.parts,
+    def test_modes_show_leg_break_and_icons_without_tier_readouts(self) -> None:
+        state = HudState(hp_pct=80.0, stamina_pct=73, valid=True,
+                         levels=(3, 3, 2, 1, 0), raw=-1, flag_word=0x0004c0000000020a,
                          icon_count=2, icon_parts=("leg_left", "leg_right"))
-        legacy = render(state)
-        self.assertIn("LL 0?   RL 0?*", legacy)
-        self.assertIn("estimate only", legacy)
         for mode in ("standard", "compact", "streamer"):
-            with self.subTest(mode=mode):
-                text = render(state, mode, show_estimates=False)
-                self.assertIn("TIER 0-3", text)
+            for show in (True, False):
+                text = render(state, mode, show_estimates=show)
+                self.assertIn("断腿状态  双腿", text)
                 self.assertIn("DEBUFF 2 LL RL", text)
-                self.assertNotIn("?", text)
-                self.assertNotIn("estimate only", text)
-        self.assertIn("LL 0   RL 0*", render(state, show_estimates=False))
+                for retired in ("TIER", "部位值", "CHEST", "estimate only", "LL 0", "LA 3"):
+                    self.assertNotIn(retired, text)
 
-    def test_hiding_estimates_does_not_invent_missing_tiers(self) -> None:
-        state = HudState(valid=False, reason="stale", levels=None)
-        text = render(state, show_estimates=False)
+    def test_invalid_stream_never_shows_an_injury(self) -> None:
+        text = render(HudState(valid=False, reason="stale"))
         self.assertIn("stale", text)
-        self.assertIn("CHEST ?", text)
-        self.assertNotIn("estimate only", text)
+        self.assertNotIn("断腿状态", text)
 
     def test_current_weapon_and_chamber_state_follow_the_log(self) -> None:
         model = HudModel()
@@ -102,7 +82,7 @@ class RenderTests(unittest.TestCase):
 
     def test_unknown_levels(self) -> None:
         state = HudState(hp_pct=None, stamina_pct=None, levels=None, valid=False)
-        self.assertIn("?", render(state, "compact"))
+        self.assertNotIn("?", render(state, "compact"))
         self.assertIn("--", render(state, "standard"))
 
     def test_death_boundaries_drop_cached_zones(self) -> None:
@@ -145,59 +125,28 @@ class RenderTests(unittest.TestCase):
 
 
 class FeedbackTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.c = LimbFeedbackController(LimbFeedbackConfig(
-            sustain_mode="until_heal"))
+    def test_direct_signal_starts_once_and_stops_on_clear(self):
+        c = LimbFeedbackController()
+        self.assertEqual(c.update("none", 0), [])
+        self.assertEqual(c.update("single", .1)[0].kind, "sustain_start")
+        self.assertEqual(c.update("both", .2), [])
+        self.assertEqual(c.update("none", .3)[0].kind, "sustain_stop")
+        self.assertFalse(c.sustain_active)
 
-    def test_tier_pulses_and_sustain(self) -> None:
-        c = self.c
-        self.assertEqual(c.update((3, 3, 3, 3), 0.0), [])
-        cmds = c.update((2, 3, 3, 3), 0.1)
-        self.assertEqual([x.kind for x in cmds], ["injury_pulse"])
-        self.assertEqual(cmds[0].reason, "body_tier_3_to_2")
-        cmds = c.update((1, 3, 3, 3), 0.2)
-        self.assertEqual(cmds[0].reason, "body_tier_2_to_1")
-        cmds = c.update((0, 3, 3, 3), 0.3)
-        self.assertEqual([x.kind for x in cmds],
-                         ["injury_pulse", "sustain_start"])
-        self.assertEqual(cmds[0].reason, "body_tier_1_to_0")
-        self.assertEqual(c.update((0, 3, 3, 3), 0.4), [])
-        cmds = c.update((3, 3, 3, 3), 0.5)
-        self.assertEqual([x.kind for x in cmds], ["sustain_stop"])
+    def test_missing_clears_and_tier_inputs_cannot_trigger(self):
+        c = LimbFeedbackController()
+        for levels in ((3, 3, 3, 3, 3), (2, 1, 0, 0, 0), (0, 0, 0, 0, 0)):
+            self.assertEqual(c.update(levels, .1), [])
+        self.assertEqual(c.update("both", .2)[0].kind, "sustain_start")
+        self.assertEqual(c.update(None, .3)[0].kind, "sustain_stop")
 
-    def test_capped_and_blocked(self) -> None:
-        c = LimbFeedbackController(LimbFeedbackConfig(
-            sustain_mode="capped", sustain_max_seconds=2.0))
-        c.update((1, 3, 3, 3), 0.0)
-        cmds = c.update((0, 3, 3, 3), 0.1)
-        self.assertIn("sustain_start", [x.kind for x in cmds])
-        self.assertIn("sustain_stop", [x.kind for x in c.update((0, 3, 3, 3), 2.2)])
-        self.assertNotIn("sustain_start",
-                         [x.kind for x in c.update((0, 3, 3, 3), 2.3)])
-
-    def test_invalid_stops_and_resets(self) -> None:
-        c = self.c
-        c.update((1, 3, 3, 3), 0.0)
-        c.update((0, 3, 3, 3), 0.1)
-        cmds = c.update(None, 0.2, valid=False)
-        self.assertEqual([x.kind for x in cmds], ["sustain_stop"])
-
-    def test_multiple_limbs_merge_to_one_pulse(self) -> None:
-        c = self.c
-        c.update((3, 3, 3, 3), 0.0)
-        cmds = c.update((2, 1, 3, 3), 0.1)
-        pulses = [x for x in cmds if x.kind == "injury_pulse"]
-        self.assertEqual(len(pulses), 1)
-        self.assertEqual(pulses[0].reason, "body_tier_2_to_1")
-
-    def test_chest_tier_fires(self) -> None:
-        c = self.c
-        c.update((3, 3, 3, 3, 3), 0.0)
-        cmds = c.update((0, 3, 3, 3, 3), 0.1)
-        self.assertEqual([x.kind for x in cmds],
-                         ["injury_pulse", "sustain_start"])
-        self.assertEqual(cmds[0].reason, "body_tier_1_to_0")
-        self.assertEqual(cmds[0].limb, "chest")
+    def test_capped_stays_off_until_break_clears(self):
+        c = LimbFeedbackController(LimbFeedbackConfig(sustain_mode="capped", sustain_max_seconds=1))
+        self.assertEqual(c.update("both", 1)[0].kind, "sustain_start")
+        self.assertEqual(c.update("both", 2)[0].reason, "sustain_cap")
+        self.assertFalse(c.update("single", 3))
+        self.assertFalse(c.update("none", 4))
+        self.assertEqual(c.update("single", 5)[0].kind, "sustain_start")
 
 
 class StimFeedbackTests(unittest.TestCase):
@@ -351,18 +300,10 @@ class EstimatorTests(unittest.TestCase):
         self.assertEqual(labels[6]["arm_right"], "possible")
         self.assertEqual(labels[7]["chest"], "yes")
 
-    def test_render_markers(self) -> None:
-        from limb_estimate import LimbEstimator
-        est = LimbEstimator()
-        est.update(session="s", generation=1, hp=125, max_hp=125,
-                   levels=(3, 3, 3, 3, 3), dead=False)
-        frame = est.update(session="s", generation=1, hp=89, max_hp=125,
-                           levels=(3, 3, 0, 3, 3), dead=False)
-        state = HudState(hp_pct=71.2, stamina_pct=100, levels=(3, 3, 0, 3, 3),
-                         valid=True, limb_est=frame.parts)
-        text = render(state, "streamer")
-        self.assertIn("R0!", text)
-        self.assertIn("estimate only", render(state, "standard"))
+    def test_estimates_never_become_leg_feedback(self):
+        state = HudState(valid=True, levels=(3, 3, 0, 0, 0))
+        self.assertIsNone(state.leg_break)
+        self.assertNotIn("estimate", render(state, "standard"))
 
 
 class MockBridgeTests(unittest.TestCase):
@@ -389,8 +330,8 @@ class MockBridgeTests(unittest.TestCase):
             decisions = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()]
         self.assertEqual(len(decisions), len(samples))
         self.assertEqual(decisions[0]["t"], 50.1)
-        self.assertGreater(decisions[1]["outputs"]["A"]["strength"], 0)
-        self.assertGreater(decisions[4]["outputs"]["A"]["strength"], 0)
+        self.assertEqual(decisions[1]["outputs"]["A"]["strength"], 0)
+        self.assertEqual(decisions[4]["outputs"]["A"]["strength"], 0)
         legacy, dead, resumed = decisions[2], decisions[5], decisions[6]
         self.assertEqual((legacy["seq"], legacy["reason"]), (3, "health_invalid"))
         self.assertIsNone(legacy["dead"])
@@ -398,15 +339,13 @@ class MockBridgeTests(unittest.TestCase):
         self.assertIsNone(legacy["levels"])
         self.assertEqual((dead["hp_pct"], dead["hp_raw"], dead["dead"]), (0, -8, True))
         for boundary in (legacy, dead):
-            # The tier-0 estimate is not "yes" here, so no zero layer starts;
-            # what matters is that no stale command/output survives.
             self.assertEqual([c["kind"] for c in boundary["commands"]], [])
             self.assertTrue(all(ch["strength"] == 0 for ch in boundary["outputs"].values()))
         self.assertIsNone(resumed["levels"])
         self.assertEqual(resumed["commands"], [])
 
     def test_mock_continuous_layer_obeys_sustain_mode(self) -> None:
-        state = HudState(valid=True, levels=(0, 3, 3, 3, 3), generation=1)
+        state = HudState(valid=True, raw=-1, flag_word=0x0004c0000000020a, generation=1)
         for mode in ("off", "capped"):
             feedback = HudFeedback(LimbFeedbackConfig(sustain_mode=mode, sustain_max_seconds=1),
                                    None, True)

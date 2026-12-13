@@ -95,6 +95,27 @@ class CustomRulesPageTests(unittest.TestCase):
             reopened._delete_button.invoke()
         self.assertEqual(native_settings.load(self.path)["feedback_rules"], [original])
 
+    def test_leg_break_rule_roundtrips_native_choices_without_legacy_tiers(self):
+        page = self.page
+        page.focus_category("limb")
+        page.new_button.invoke()
+        self.assertFalse(page._enabled.get())
+        row = page._conditions[0]
+        self.assertEqual(row.field, "limb.leg_break")
+        self.assertEqual(row._value.get(), "双腿")
+        self.assertEqual(set(row._values_by_label), {"未断", "单腿", "双腿"})
+        self.assertFalse(any(k.endswith(".tier") for k in row._labels.values()))
+        self._choose_field(row, "limb.any_leg_broken")
+        self.assertIs(row.collect()["value"], True)
+        self._choose_field(row, "limb.leg_break")
+        row._value.set("单腿")
+        page._enabled.set(True)
+        page._save_button.invoke()
+        rule, = native_settings.load(self.path)["feedback_rules"]
+        self.assertTrue(rule["enabled"])
+        self.assertEqual(rule["mode"], "sustain")
+        self.assertEqual(rule["conditions"], [dict(field="limb.leg_break", operator="eq", value="single")])
+
     def test_weapon_rule_uses_real_catalog_and_persists_conditions_and_playback(self):
         self.page.focus_category("weapon")
         self.page.new_button.invoke()

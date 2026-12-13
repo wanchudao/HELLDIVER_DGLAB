@@ -39,13 +39,10 @@ def _hp_text(record: dict) -> str:
     return "0% DEAD" if record.get("dead") else _pct(record.get("hp_pct"))
 
 
-def _limb_style(value, code: str = "") -> tuple[str, str]:
-    if value is None:
-        return "?", DIM
-    color = {3: GREEN, 2: YELLOW, 1: ORANGE, 0: RED}.get(value, DIM)
-    if code in ("!", "~"):
-        color = RED if code == "!" else ORANGE
-    return str(value) + code, color
+def _break_text(record: dict) -> str:
+    if not record.get("valid") or record.get("dead"):
+        return "—"
+    return {"both": "双腿", "single": "单腿", "none": "未断"}.get(record.get("leg_break"), "未确认")
 
 
 def _event_text(record: dict) -> str:
@@ -58,8 +55,8 @@ def _event_text(record: dict) -> str:
             "stim_pulse": "STIM",
             "heal_pulse": "HEAL",
             "injury_pulse": "HIT",
-            "sustain_start": "ZERO+",
-            "sustain_stop": "ZERO-",
+            "sustain_start": "SUSTAIN+",
+            "sustain_stop": "SUSTAIN-",
         }.get(kind, kind)
         bits.append(f"{label} {strength}" + (f" ({reason})" if reason else ""))
     return " | ".join(bits) if bits else ""
@@ -165,20 +162,9 @@ class DebugApp:
                                       fg=DIM, font=("Consolas", 10))
         self.posture_label.pack(anchor="e")
 
-        limbs = tk.Frame(self.root, bg=BG, padx=12, pady=2)
-        limbs.pack(fill="x")
-        self.limb_labels = {}
-        for key, name in (("chest", "CHEST"), ("arm_left", "L ARM"),
-                          ("arm_right", "R ARM"), ("leg_left", "L LEG"),
-                          ("leg_right", "R LEG")):
-            box = tk.Frame(limbs, bg=PANEL, padx=10, pady=4)
-            box.pack(side="left", padx=(0, 10))
-            tk.Label(box, text=name, bg=PANEL, fg=DIM,
-                     font=("Consolas", 9)).pack(anchor="w")
-            value = tk.Label(box, text="?", bg=PANEL, fg=DIM,
-                             font=("Consolas", 24, "bold"))
-            value.pack(anchor="w")
-            self.limb_labels[key] = value
+        self.leg_label = tk.Label(self.root, text="断腿状态  —", bg=BG, fg=DIM,
+                                  font=("Microsoft YaHei UI", 15, "bold"))
+        self.leg_label.pack(anchor="w", padx=12, pady=4)
 
         controls = tk.Frame(self.root, bg=BG, padx=12, pady=6)
         controls.pack(fill="x")
@@ -199,7 +185,7 @@ class DebugApp:
         widths = {"time": 100, "t": 75, "gen": 45, "hp": 85, "sta": 55,
                   "limbs": 115, "stim": 65, "debuff": 150, "ab": 60, "events": 360}
         for column in columns:
-            self.tree.heading(column, text=column.upper())
+            self.tree.heading(column, text="断腿状态" if column == "limbs" else column.upper())
             self.tree.column(column, width=widths[column], anchor="w")
         scroll = ttk.Scrollbar(frame, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=scroll.set)
@@ -237,11 +223,7 @@ class DebugApp:
 
     def _add_record(self, record: dict) -> None:
         self._update_state(record)
-        levels = record.get("levels") or []
-        codes = record.get("limb_est") or ""
-        limbs = " ".join(
-            str(v) + (codes[i] if i < len(codes) and codes[i] != "n" else "")
-            for i, v in enumerate(levels[:5])) if levels else "?"
+        limbs = _break_text(record)
         stim = record.get("stim")
         cap = record.get("stim_capacity")
         stim_text = "--" if stim is None else str(stim)
@@ -253,7 +235,7 @@ class DebugApp:
         gen = record.get("generation")
         events = _event_text(record)
         tags = ("command",) if events else ("normal",)
-        if record.get("dead") or (levels and min(levels) == 0):
+        if record.get("dead") or record.get("leg_break") in ("single", "both"):
             tags = ("severe",)
         if record.get("reason"):
             events = " ".join(filter(None, [record["reason"], events]))
@@ -270,7 +252,7 @@ class DebugApp:
     def _update_state(self, record: dict) -> None:
         self.footer.configure(
             text=f"seq={record.get('seq')}  mode={record.get('mode')}  "
-                 f"hp_raw={record.get('hp_raw')}  raw_zone={record.get('zone_raw')}  "
+                 f"hp_raw={record.get('hp_raw')}  "
                  f"{record.get('reason') or ''}  log={self.log_path.name}")
         hp = record.get("hp_pct")
         hp_color = RED if hp is not None and hp <= 25 else (
@@ -282,14 +264,9 @@ class DebugApp:
         self.stim_label.configure(
             text=f"STIM {stim if stim is not None else '--'}"
                  + (f"/{cap}" if cap else ""))
-        levels = record.get("levels") or []
-        codes = record.get("limb_est") or ""
-        for index, key in enumerate(("chest", "arm_left", "arm_right",
-                                     "leg_left", "leg_right")):
-            value = levels[index] if index < len(levels) else None
-            code = codes[index] if index < len(codes) else ""
-            text, color = _limb_style(value, code)
-            self.limb_labels[key].configure(text=text, fg=color)
+        text = _break_text(record)
+        color = RED if text in ("单腿", "双腿") else GREEN if text == "未断" else DIM
+        self.leg_label.configure(text=f"断腿状态  {text}", fg=color)
         self.gen_label.configure(text=f"gen {record.get('generation')}")
         t = record.get("t")
         self.t_label.configure(text="t --" if t is None else f"t {t:.2f}")

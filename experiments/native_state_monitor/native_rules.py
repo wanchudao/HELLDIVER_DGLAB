@@ -22,6 +22,8 @@ _NUMERIC = {"number", "integer"}
 _PART_NAMES = dict(zip(PARTS, ("胸", "左臂", "右臂", "左腿", "右腿")))
 _WEAPONS = {"eruptor": "R-36", "ultimatum": "最后通牒", "recoilless": "无后坐力炮",
             "autocannon": "机炮（实验性）", "spear": "飞矛（实验性）", "airburst": "空爆（实验性）"}
+_LEG_BREAKS = {"both": "双腿", "single": "单腿", "none": "未断"}
+_RETIRED_TIERS = frozenset(f"limb.{part}.tier" for part in PARTS)
 _CHAMBERS = {"ready": "就绪", "empty": "空膛", "bolt_cycle_required": "待拉栓"}
 
 
@@ -45,12 +47,13 @@ def available_fields(manifest=None) -> dict:
         "stim.capacity": _field("治疗针容量（推断）", "integer", "治疗针"),
         "stim.self": _field("确认自扎针事件", "boolean", "治疗针"),
         "stim.heal": _field("检测到回血事件", "boolean", "治疗针"),
+        "limb.leg_break": _field("断腿状态", "text", "肢体与 DEBUFF", _LEG_BREAKS),
+        "limb.any_leg_broken": _field("至少一条腿断伤", "boolean", "肢体与 DEBUFF"),
         "limb.icon_count": _field("已确认 DEBUFF 图标数", "integer", "肢体与 DEBUFF"),
         "weapon.kind": _field("当前已识别武器", "text", "武器", _WEAPONS),
         "weapon.recoilless.chamber_empty": _field("无后坐力炮空膛", "boolean", "武器"),
     }
     for part, title in _PART_NAMES.items():
-        fields[f"limb.{part}.tier"] = _field(f"{title}损伤档位", "integer", "肢体与 DEBUFF")
         fields[f"limb.{part}.icon"] = _field(f"{title} DEBUFF 图标", "boolean", "肢体与 DEBUFF")
     for weapon in ("eruptor", "ultimatum"):
         title = _WEAPONS[weapon]
@@ -115,10 +118,17 @@ def validate_rules(config) -> list[dict]:
             if not isinstance(condition, dict) or set(condition) != {"field", "operator", "value"}:
                 raise ValueError("反馈条件需要数据项、比较方式和目标值")
             field_id, operator, value = (condition[key] for key in ("field", "operator", "value"))
-            if (not isinstance(field_id, str) or (field_id not in _BUILTINS and not _EXTERNAL_FIELD.fullmatch(field_id))
+            if (not isinstance(field_id, str) or (field_id not in _BUILTINS and field_id not in _RETIRED_TIERS
+                    and not _EXTERNAL_FIELD.fullmatch(field_id))
                     or not isinstance(operator, str) or operator not in _OPS):
                 raise ValueError("反馈条件的数据项或比较方式无效")
-            kind = _BUILTINS.get(field_id, {}).get("type")
+            if field_id in _RETIRED_TIERS:
+                # Retain the entire old rule for editing. Dropping a condition
+                # from an "all" or "any" rule could broaden its trigger.
+                rule["enabled"] = False
+                kind = "integer"
+            else:
+                kind = _BUILTINS.get(field_id, {}).get("type")
             needs_number = operator not in ("eq", "ne") or (index == 0 and mode in ("increase", "decrease"))
             if (kind is not None and not _value_type(value, kind)
                     or kind is None and not any(_value_type(value, x) for x in ("number", "boolean", "text"))
@@ -153,6 +163,10 @@ def observations(state, *, source=None, commands=(), self_stim=False, heal_detec
                    "stim.capacity": state.stim_capacity, "stim.self": self_stim,
                    "stim.heal": "heal_pulse" in kinds or heal_detected})
 
+    # Use the exact same state as the HUD. Unknown is absent, never "healed".
+    if state.leg_break is not None:
+        values["limb.leg_break"] = state.leg_break
+        values["limb.any_leg_broken"] = state.leg_break != "none"
     vision = state.icon_observation or {}
     present = set()
     trusted = vision.get("valid") is True and vision.get("readable") is True
@@ -162,13 +176,9 @@ def observations(state, *, source=None, commands=(), self_stim=False, heal_detec
         if vision.get("count_trusted") is True:
             values["limb.icon_count"] = vision.get("count")
     known_absence = trusted and (vision.get("red_boxes_present") is False or vision.get("count_trusted") is True)
-    for index, part in enumerate(PARTS):
+    for part in PARTS:
         if part in present or known_absence:
             values[f"limb.{part}.icon"] = part in present
-        if state.levels is not None and index < len(state.levels):
-            level = state.levels[index]
-            if level != 0 or part in present:
-                values[f"limb.{part}.tier"] = level
 
     weapon = state.weapon or {}
     kind = weapon.get("type")

@@ -19,7 +19,7 @@ def wide(value="ffffffffff00ffff", flags="000980000000000a", **changes):
 
 
 class NativeLimbDisplayTests(unittest.TestCase):
-    def test_real_transitions_no_build_dependency_no_icon_or_feedback(self):
+    def test_native_state_drives_rules_without_an_icon_or_build_dependency(self):
         model = HudModel()
         healthy = model.update(wide("FFFFFFFFFFFFFFFF", "000800000000020a", hp=125,
             zone_health_sample=dict(kind="unavailable", reason="zone_format_unverified")))
@@ -32,17 +32,19 @@ class NativeLimbDisplayTests(unittest.TestCase):
         self.assertEqual(both.leg_flags, 3)
         for mode in ("standard", "compact", "streamer"):
             text = render(both, mode, show_estimates=False)
-            self.assertIn("断腿信号  双腿", text)
+            self.assertIn("断腿状态  双腿", text)
             self.assertNotIn("?", text)
         self.assertIsNone(both.levels)
         self.assertIsNone(both.icon_parts)
-        self.assertFalse(any(v is not None for k, v in observations(both).items()
-                             if k.startswith("limb.")))
+        self.assertEqual(observations(both)["limb.leg_break"], "both")
+        self.assertIs(observations(both)["limb.any_leg_broken"], True)
+        self.assertFalse(any(k.endswith(".tier") for k in observations(both)))
         with TemporaryDirectory() as tmp:
             log = Path(tmp) / "out.jsonl"
             NativeFeedbackLogger(str(log)).write(mode="mock", state=both, commands=[])
             record = json.loads(log.read_text(encoding="utf-8"))
             self.assertEqual(record["leg_flags"], 3)
+            self.assertEqual(record["leg_break"], "both")
             self.assertEqual(record["zone_wide_levels"], [15, 15, 15, 0, 0])
             self.assertIsNone(record["levels"])
 
@@ -51,7 +53,14 @@ class NativeLimbDisplayTests(unittest.TestCase):
         self.assertIsNone(model.update(wide(flags=None)).leg_flags)
         self.assertEqual(model.update(wide(flags="000800000000000a")).leg_flags, 0)
         self.assertEqual(model.update(wide(flags="000880000000000a")).leg_flags, 1)
-        self.assertIsNone(model.update(wide("ffffffffff55ffff")).leg_flags)
+        self.assertEqual(model.update(wide("ffffffffff55ffff")).leg_flags, 3)
+        for flags, expected in (("000800000000000a", "none"), ("000880000000000a", "single"),
+                                ("000900000000000a", "single"), ("000980000000000a", "both")):
+            for value in ("ffffffffffffffff", "ffffffffff55ffff", "ffffffffff00ffff"):
+                state = model.update(wide(value, flags))
+                self.assertEqual(observations(state)["limb.leg_break"], expected)
+                self.assertEqual(observations(state)["limb.any_leg_broken"], expected != "none")
+        self.assertNotIn("limb.leg_break", observations(model.update(wide(flags=None))))
         self.assertIsNone(model.update(wide(flags="0004c0000000000a")).leg_flags)
 
     def test_clear_on_death_missing_read_and_generation_change(self):
@@ -63,7 +72,8 @@ class NativeLimbDisplayTests(unittest.TestCase):
             state = model.update(sample)
             self.assertIsNone(state.leg_flags)
             self.assertIsNone(state.display_levels)
-            self.assertEqual(state.leg_signal_text, "")
+            self.assertNotIn("双腿", state.leg_signal_text)
+            self.assertNotIn("limb.leg_break", observations(state))
 
     def test_unrecognized_samples_never_invent_damage_or_lose_health(self):
         for value in ("F" * 15, "f" * 15 + "x", "0" * 16, None, -1, 1.5):

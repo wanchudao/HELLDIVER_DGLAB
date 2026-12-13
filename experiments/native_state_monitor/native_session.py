@@ -176,7 +176,7 @@ class NativeSession:
                 self.stim.reset()
             if self.legacy.get("limb", True):
                 commands.extend(self.icons.update(
-                    icons or {}, now, levels=state.levels,
+                    icons or {}, now,
                     valid=state.valid and not state.dead and self.icon_reader is not None,
                     session=state.session, generation=state.generation))
             commands = self._channel_strengths(commands)

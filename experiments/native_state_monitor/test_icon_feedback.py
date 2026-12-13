@@ -183,17 +183,13 @@ class FeedbackTests(unittest.TestCase):
         self.assertEqual(controller.update(None, 8)[0].kind, "sustain_stop")
         self.assertEqual(controller.strength, 0)
 
-    def test_three_to_zero_adds_once_until_recovery(self):
+    def test_icon_strength_ignores_all_level_changes(self):
         controller = NativeIconFeedbackController()
         icons = confirmed("arm_left", "leg_left")
-        healthy = (3, 3, 3, 3, 3)
-        injured = (3, 0, 3, 0, 3)
-        controller.update(icons, 0, levels=healthy)
-        self.assertEqual(controller.update(icons, 0.1, levels=injured)[0].strength, 21)
-        self.assertEqual(controller.update(icons, 0.2, levels=injured), [])
-        self.assertEqual(controller.update(icons, 0.3, levels=healthy)[0].strength, 18)
-        # The old minor tier pulses never enter this policy.
-        self.assertEqual(controller.update(icons, 0.4, levels=(3, 2, 3, 3, 3)), [])
+        self.assertEqual(controller.update(icons, 0, levels=(3, 3, 3, 3, 3))[0].strength, 18)
+        for i, levels in enumerate(((3, 0, 3, 0, 3), (0, 0, 0, 0, 0), (3, 3, 3, 3, 3), None), 1):
+            self.assertEqual(controller.update(icons, i, levels=levels), [])
+            self.assertEqual(controller.strength, 18)
 
     def test_uncertain_count_uses_only_confirmed_part_priority(self):
         controller = NativeIconFeedbackController(rng=random.Random(4))
@@ -209,7 +205,7 @@ class FeedbackTests(unittest.TestCase):
         no_part = confirmed(trusted=False)
         self.assertEqual(controller.update(no_part, 0.4)[0].kind, "sustain_stop")
 
-    def test_first_two_frame_confirmation_preserves_three_to_zero_bonus(self):
+    def test_first_two_frame_confirmation_uses_only_icon_count(self):
         controller = NativeIconFeedbackController()
         no_red = {"valid": True, "readable": True, "red_boxes_present": False}
         self.assertEqual(controller.update(no_red, 0, levels=(3, 3, 3, 3, 3)), [])
@@ -217,9 +213,9 @@ class FeedbackTests(unittest.TestCase):
         first["red_confirmed"] = False
         self.assertEqual(controller.update(first, 0.1, levels=(3, 0, 3, 3, 3)), [])
         commands = controller.update(confirmed("arm_left"), 0.2, levels=(3, 0, 3, 3, 3))
-        self.assertEqual(commands[0].strength, 18)
+        self.assertEqual(commands[0].strength, 15)
 
-    def test_identity_invalid_and_reset_remove_bonus(self):
+    def test_identity_invalid_and_reset_clear_icon_feedback(self):
         controller = NativeIconFeedbackController()
         icons = confirmed("arm_left")
         controller.update(icons, 10, levels=(3, 3, 3, 3, 3), session="a", generation=1)

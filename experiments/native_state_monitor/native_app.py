@@ -792,13 +792,9 @@ class NativeApp:
             icon_text = "、".join(parts[part] for part in (state.icon_parts or ()) if part in parts)
             icon_text = icon_text or ("无" if icons.get("red_boxes_present") is False else "未确认")
         weapon = format_weapon(state.weapon)
-        tier_text = " · ".join(f"{title} {level}" for title, level in zip(parts.values(), state.display_levels or ()))
-        tier_title = "部位值 0–15" if state.zone_wide is not None else "损伤档位"
-        if state.valid and not state.dead and not tier_text:
-            tier_text = "暂无读数，检查 F9 中的 Diagnostics"
-        signal = f"    {state.leg_signal_text}" if state.leg_signal_text else ""
         held = f"\n{state.retained_weapon_text}" if state.retained_weapon_text else ""
-        _set_text(self.data, f"当前武器   {weapon or '—'}{held}\n图标   {icon_text}{signal}\n{tier_title}   {tier_text or '—'}")
+        legs = f"\n{state.leg_signal_text}" if state.leg_signal_text else ""
+        _set_text(self.data, f"当前武器   {weapon or '—'}{held}{legs}\n部位图标   {icon_text}")
         custom = snapshot.get("custom_source")
         if custom is None:
             _set_text(self.custom_data, "")

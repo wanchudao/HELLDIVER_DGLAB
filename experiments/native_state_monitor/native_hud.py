@@ -5,7 +5,7 @@ memory, injects, or writes game files.  The Tk overlay is optional and only
 paints the data this process reads from the log.
 
 Display modes:
-  standard  - HP/stamina/chest + four limbs, readable
+  standard  - HP, stamina, native leg status and confirmed icons
   compact   - one line
   streamer  - tiny always-visible, borderless, click-through overlay
 
@@ -26,16 +26,9 @@ from typing import Iterable, Sequence
 try:
     from monitor import Monitor, Observation, format_weapon, parse_observation
     from zone_label_probe import decode_zone
-    from limb_estimate import LimbEstimator, PARTS as ESTIMATE_PARTS
 except ImportError:  # pragma: no cover - package-style import
     from .monitor import Monitor, Observation, format_weapon, parse_observation  # type: ignore
     from .zone_label_probe import decode_zone  # type: ignore
-    from .limb_estimate import LimbEstimator, PARTS as ESTIMATE_PARTS  # type: ignore
-
-BODY_PARTS = ("chest", "arm_left", "arm_right", "leg_left", "leg_right")
-ZONE_INDEX = {"chest": 1, "arm_left": 2, "arm_right": 3,
-              "leg_left": 4, "leg_right": 5}
-RIGHT_LEG_PROVISIONAL = True
 
 
 @dataclass(frozen=True)
@@ -65,8 +58,8 @@ class HudState:
     weapon_probe: dict | None = None
     hp_value: float | None = None
     hp_max: float | None = None
-    # Read-only evidence. Existing rules and the estimator still receive only
-    # the legacy levels, never projected 0..15 values or guessed red icons.
+    # Zone data identifies the layout for older log formats. Its numeric
+    # levels serve diagnostics only and never drive a break rule.
     zone_wide: str | None = None
     flag_word: int | None = None
     # This is independent of 'weapon', which always describes the current hand.
@@ -86,31 +79,31 @@ class HudState:
 
     @property
     def leg_flags(self) -> int | None:
-        """Candidate pair in the local avatar's first flag word, LSB = 0."""
-        levels = self.display_levels
-        if not self.valid or self.dead or levels is None or self.flag_word is None:
+        """Read two game flags. The field format selects the bit positions."""
+        if not self.valid or self.dead or self.flag_word is None:
             return None
-        # These two observed layouts move the pair and a nearby common bit
-        # together. Reject a conflicting layout instead of keying on build ID.
         wide = self.zone_wide is not None
-        anchor = (self.flag_word >> 50) & 3
-        if anchor not in (0, 2 if wide else 1):
+        if not wide and self.raw is None:
             return None
-        mask = (self.flag_word >> (47 if wide else 46)) & 3
-        # Zero by itself never asserts an injury. Reject inconsistent signals
-        # without guessing the left/right order from a double-leg sample.
-        if mask.bit_count() > levels[-2:].count(0):
+        # A conflicting neighboring marker indicates an unsupported layout.
+        # Both positions can be clear temporarily, including during treatment.
+        if ((self.flag_word >> 50) & 3) not in (0, 2 if wide else 1):
             return None
-        return mask
+        return (self.flag_word >> (47 if wide else 46)) & 3
+
+    @property
+    def leg_break(self) -> str | None:
+        # An individual bit means one leg. Its side is not yet verified.
+        return {0: "none", 1: "single", 2: "single", 3: "both"}.get(self.leg_flags)
 
     @property
     def leg_signal_text(self) -> str:
-        if not self.valid or self.dead or self.display_levels is None:
+        if not self.valid or self.dead:
             return ""
-        if self.flag_word is None and self.zone_wide is None:
-            return ""
-        label = {0: "未亮", 1: "单腿", 2: "单腿", 3: "双腿"}.get(self.leg_flags, "未确认")
-        return f"断腿信号  {label}"
+        if self.raw is None and self.zone_wide is None:
+            return "断腿状态  未读取，请检查 F9 的 Diagnostics"
+        label = {"none": "未断", "single": "单腿", "both": "双腿"}.get(self.leg_break, "未确认")
+        return f"断腿状态  {label}"
 
     @property
     def worst_level(self) -> int | None:
@@ -132,8 +125,6 @@ class HudModel:
         self._assume_booster = assume_booster
         self._dead: bool | None = None
         self._stream_status = "waiting"
-        self._estimator = LimbEstimator()
-        self._head_tier: int | None = None
         self._ultimatum_empty = False
 
     def _unknown(self, reason: str | None, *, seq: int | None = None,
@@ -169,8 +160,6 @@ class HudModel:
             self._raw = None
             self._stim_capacity = None
             self._stim_probe_done = False
-            self._estimator.reset("new_avatar")
-            self._head_tier = None
             self._dead = None
 
         if not observation.valid:
@@ -207,11 +196,9 @@ class HudModel:
             else:
                 self._levels = (six[1], six[2], six[3], six[4], six[5])
                 self._raw = observation.zone_raw
-                self._head_tier = six[0]
         elif observation.zone_reason is not None or observation.zone_wide is not None:
             self._levels = None
             self._raw = None
-            self._head_tier = None
 
         hp_pct = None
         if observation.hp is not None and observation.max_hp:
@@ -242,11 +229,6 @@ class HudModel:
             if stim_current > 4:
                 self._stim_capacity = 6
 
-        estimate = self._estimator.update(
-            session=self._session, generation=self._generation,
-            hp=observation.hp, max_hp=observation.max_hp,
-            levels=self._levels, head_tier=self._head_tier, dead=dead)
-
         return HudState(hp_pct=hp_pct, stamina_pct=stamina_pct,
                         levels=self._levels, raw=self._raw,
                         zone_wide=observation.zone_wide if not dead else None,
@@ -261,21 +243,11 @@ class HudModel:
                         ultimatum_empty_retained=self._ultimatum_empty and not confirmed_empty,
                         posture=observation.posture,
                         weapon_objects=observation.weapon_objects,
-                        weapon_probe=observation.weapon_probe,
-                        limb_est=((estimate.parts if self._levels is not None and not dead
-                                   else None)),
-                        limb_est_reason=(None if self._levels is not None and not dead
-                                         else ("dead" if dead else "no_zone_data")))
+                        weapon_probe=observation.weapon_probe)
 
 
 @dataclass(frozen=True)
 class LimbFeedbackConfig:
-    minor_3_to_2_strength: int = 8
-    minor_3_to_2_duration: float = 0.6
-    minor_2_to_1_strength: int = 12
-    minor_2_to_1_duration: float = 0.8
-    severe_1_to_0_strength: int = 28
-    severe_1_to_0_duration: float = 2.0
     sustain_mode: str = "until_heal"  # until_heal | capped | off
     sustain_max_seconds: float = 8.0
     sustain_strength: int = 6
@@ -285,16 +257,8 @@ class LimbFeedbackConfig:
             raise ValueError("sustain_mode must be until_heal, capped, or off")
         if not math.isfinite(self.sustain_max_seconds) or self.sustain_max_seconds <= 0:
             raise ValueError("sustain_max_seconds must be > 0")
-        for name in ("minor_3_to_2_strength", "minor_2_to_1_strength",
-                     "severe_1_to_0_strength", "sustain_strength"):
-            value = getattr(self, name)
-            if not isinstance(value, int) or not 0 <= value <= 100:
-                raise ValueError(f"{name} must be 0..100")
-        for name in ("minor_3_to_2_duration", "minor_2_to_1_duration",
-                     "severe_1_to_0_duration"):
-            value = getattr(self, name)
-            if not math.isfinite(value) or value <= 0:
-                raise ValueError(f"{name} must be > 0")
+        if type(self.sustain_strength) is not int or not 0 <= self.sustain_strength <= 100:
+            raise ValueError("sustain_strength must be 0..100")
 
 
 @dataclass(frozen=True)
@@ -309,125 +273,37 @@ class FeedbackCommand:
 
 
 class LimbFeedbackController:
-    """Convert limb tiers to one merged pulse + optional zero-tier sustain.
-
-    A pulse is emitted only for a tier drop, never for unchanged/recovered
-    levels.  Several limbs dropping on one update merge to the highest
-    severity.  The sustain layer is one layer, not per limb.
-    """
+    """Command-line simulation of native leg breaks, with no tier pulses."""
 
     def __init__(self, config: LimbFeedbackConfig | None = None) -> None:
         self.config = config or LimbFeedbackConfig()
-        self._prev: tuple[int, ...] | None = None
-        self._sustain = False
-        self._sustain_started: float | None = None
-        self._sustain_blocked = False
+        self.reset()
 
     def reset(self) -> None:
-        self._prev = None
-        self._sustain = False
-        self._sustain_started = None
-        self._sustain_blocked = False
+        self._started: float | None = None
+        self._blocked = False
 
     @property
     def sustain_active(self) -> bool:
-        return self._sustain
+        return self._started is not None
 
-    @staticmethod
-    def _severity(old: int, new: int) -> str | None:
-        if new >= old:
-            return None
-        if new == 0:
-            return "severe"
-        if new == 1:
-            return "minor2"
-        if new == 2:
-            return "minor1"
-        return "minor2"
-
-    def _start_sustain(self, now: float, out: list[FeedbackCommand]) -> None:
-        if self.config.sustain_mode == "off" or self._sustain:
-            return
-        self._sustain = True
-        self._sustain_started = now
-        out.append(FeedbackCommand("sustain_start",
-                                   strength=self.config.sustain_strength,
-                                   reason="zero_tier", limb=None))
-
-    def _stop_sustain(self, reason: str, out: list[FeedbackCommand]) -> None:
-        if not self._sustain:
-            return
-        self._sustain = False
-        self._sustain_started = None
-        out.append(FeedbackCommand("sustain_stop", reason=reason))
-
-    def update(self, levels: Sequence[int] | None, now: float,
-               valid: bool = True, allow_zero: bool = True) -> list[FeedbackCommand]:
-        if not math.isfinite(now):
-            now = time.monotonic()
-        out: list[FeedbackCommand] = []
-        if not valid or levels is None:
-            self._stop_sustain("invalid_or_missing", out)
-            self._prev = None
-            self._sustain_blocked = False
-            return out
-
-        if len(levels) == 4:
-            current = (3,) + tuple(int(v) for v in levels)
-        elif len(levels) == 5:
-            current = tuple(int(v) for v in levels)
-        else:
-            self._stop_sustain("invalid_length", out)
-            self._prev = None
-            return out
-        if any(v < 0 or v > 3 for v in current):
-            self._stop_sustain("invalid_level", out)
-            self._prev = None
-            return out
-
-        if self._prev is not None:
-            severity = None
-            selected_limb = None
-            for i, part in enumerate(BODY_PARTS):
-                candidate = self._severity(self._prev[i], current[i])
-                if candidate == "severe":
-                    severity, selected_limb = "severe", part
-                elif candidate in ("minor1", "minor2") and severity not in ("severe",):
-                    if severity is None or candidate == "minor2":
-                        severity, selected_limb = candidate, part
-            if severity == "minor1":
-                out.append(FeedbackCommand(
-                    "injury_pulse", self.config.minor_3_to_2_strength,
-                    self.config.minor_3_to_2_duration,
-                    "body_tier_3_to_2", selected_limb))
-            elif severity == "minor2":
-                out.append(FeedbackCommand(
-                    "injury_pulse", self.config.minor_2_to_1_strength,
-                    self.config.minor_2_to_1_duration,
-                    "body_tier_2_to_1", selected_limb))
-            elif severity == "severe":
-                out.append(FeedbackCommand(
-                    "injury_pulse", self.config.severe_1_to_0_strength,
-                    self.config.severe_1_to_0_duration,
-                    "body_tier_1_to_0", selected_limb))
-
-        any_zero = any(v == 0 for v in current)
-        if not any_zero or not allow_zero:
-            if not any_zero:
-                self._sustain_blocked = False
-            self._stop_sustain("healed_or_above_zero" if not any_zero
-                               else "zero_not_estimated_broken", out)
-        elif not self._sustain and not self._sustain_blocked:
-            self._start_sustain(now, out)
-
-        if self._sustain and self.config.sustain_mode == "capped" \
-                and self._sustain_started is not None \
-                and now - self._sustain_started >= self.config.sustain_max_seconds:
-            self._stop_sustain("sustain_cap", out)
-            self._sustain_blocked = True
-
-        self._prev = current
-        return out
+    def update(self, signal: str | None, now: float) -> list[FeedbackCommand]:
+        if signal not in ("single", "both") or not math.isfinite(now):
+            active = self.sustain_active
+            self.reset()
+            return [FeedbackCommand("sustain_stop", reason="leg_break_cleared")] if active else []
+        if self._blocked or self.config.sustain_mode == "off":
+            return []
+        if self._started is None:
+            self._started = now
+            return [FeedbackCommand("sustain_start", strength=self.config.sustain_strength,
+                                    reason="leg_break")]
+        if (self.config.sustain_mode == "capped"
+                and now - self._started >= self.config.sustain_max_seconds):
+            self._started = None
+            self._blocked = True
+            return [FeedbackCommand("sustain_stop", reason="sustain_cap")]
+        return []
 
 
 @dataclass(frozen=True)
@@ -642,6 +518,7 @@ class NativeFeedbackLogger:
             "zone_wide": state.zone_wide,
             "zone_wide_levels": state.display_levels if state.zone_wide is not None else None,
             "leg_flags": state.leg_flags,
+            "leg_break": state.leg_break,
             "stim": state.stim_current,
             "stim_capacity": state.stim_capacity,
             "commands": [
@@ -651,12 +528,6 @@ class NativeFeedbackLogger:
                 for c in commands
             ],
         }
-        if state.limb_est is not None:
-            codes = {"yes": "!", "likely": "~", "possible": "?",
-                     "unknown": "?", "no": "n"}
-            record["limb_est"] = "".join(
-                codes.get(getattr(p, "broken", "no"), "?") for p in state.limb_est)
-            record["limb_est_reason"] = state.limb_est_reason
         if outputs is not None:
             record["outputs"] = outputs
         try:
@@ -734,12 +605,7 @@ class HudFeedback:
             self.stim.reset()
             self._avatar = avatar
         active = state.valid and not state.dead
-        allow_zero = True
-        if state.limb_est is not None:
-            allow_zero = any(getattr(p, "broken", "no") == "yes"
-                             for p in state.limb_est)
-        commands.extend(self.limb.update(state.levels, now, valid=active,
-                                         allow_zero=allow_zero))
+        commands.extend(self.limb.update(state.leg_break, now))
         commands.extend(self.stim.update(state, now))
         if self.mock is None:
             return commands, None
@@ -793,36 +659,10 @@ def _pct(value: float | None) -> str:
     return "--" if value is None else f"{int(round(value))}"
 
 
-def _tier(levels: tuple[int, int, int, int, int] | None
-          ) -> tuple[str, str, str, str, str]:
-    if levels is None:
-        return ("?", "?", "?", "?", "?")
-    return tuple(str(v) for v in levels)  # type: ignore[return-value]
-
-
-def _estimate_marker(state: HudState, index: int) -> str:
-    if not state.limb_est or index >= len(state.limb_est):
-        return ""
-    label = getattr(state.limb_est[index], "broken", "no")
-    return {"yes": "!", "likely": "~", "possible": "?", "unknown": "?"}.get(label, "")
-
-
-def render(state: HudState, mode: str = "standard", *, show_estimates: bool = True) -> str:
-    """Render measured tiers and visual icons, optionally adding legacy estimates."""
+def render(state: HudState, mode: str = "standard", *, show_estimates: bool = False) -> str:
+    """Display native break status. Keep the old keyword for existing callers."""
     if mode not in ("standard", "compact", "streamer"):
         raise ValueError("mode must be standard, compact, or streamer")
-    chest, la, ra, ll, rl = _tier(state.display_levels)
-    wide = state.zone_wide is not None
-    if wide:
-        show_estimates = False
-    if show_estimates:
-        chest += _estimate_marker(state, 0)
-        la += _estimate_marker(state, 1)
-        ra += _estimate_marker(state, 2)
-        ll += _estimate_marker(state, 3)
-        rl += _estimate_marker(state, 4)
-    tier_label = "部位值 0-15 | " if wide else ("" if show_estimates else "TIER 0-3 | ")
-    rl_display = rl + ("*" if RIGHT_LEG_PROVISIONAL else "")
     hp = _pct(state.hp_pct)
     status = "DEAD " if state.dead else ""
     if not state.valid and state.reason:
@@ -852,39 +692,15 @@ def render(state: HudState, mode: str = "standard", *, show_estimates: bool = Tr
         if aim is not None:
             posture += f" AIM {aim:.2f}"
     if mode == "compact":
-        return (f"{status}HP{hp} STA{sta} STIM{stim} | {tier_label}C{chest} "
-                f"L{la} R{ra} L{ll} R{rl_display}"
-                + (f" | {signal}" if signal else "")
-                + (f" | {weapon}" if weapon else "")
-                + (f" | {icons}" if icons else "")
-                + (f" | {posture}" if posture else ""))
-    if mode == "streamer":
-        return (f"{status}HP {hp}  STA {sta}  STIM {stim}\n"
-                f"{tier_label}C{chest}  L{la} R{ra}  L{ll} R{rl_display}"
-                + (f"\n{signal}" if signal else "")
-                + (f"\n{weapon}" if weapon else "")
-                + (f"\n{icons}" if icons else "")
-                + (f"\n{posture}" if posture else ""))
-    if wide:
+        first = f"{status}HP{hp} STA{sta} STIM{stim}"
+    elif mode == "streamer":
+        first = f"{status}HP {hp}  STA {sta}  STIM {stim}"
+    else:
         if state.hp_value is not None and state.hp_max:
             hp = f"{state.hp_value:g}/{state.hp_max:g} · {hp}"
-        body = (f"{tier_label}胸 {chest}\n"
-                f"左臂 {la}   右臂 {ra}\n"
-                f"左腿 {ll}   右腿 {rl}")
-    elif not show_estimates and state.valid and state.display_levels is None:
-        body = "等待增援" if state.dead else "暂无部位读数，检查 F9 中的 Diagnostics"
-    else:
-        body = (f"{tier_label}CHEST {chest}\n"
-                f"LA {la}   RA {ra}\n"
-                f"LL {ll}   RL {rl_display}")
-    text = (f"{status}HP {hp}%   STA {sta}%   STIM {stim}\n{body}"
-            + (f"\n{signal}" if signal else "")
-            + (f"\n{weapon}" if weapon else "")
-            + (f"\n{icons}" if icons else "")
-            + (f"\n{posture}" if posture else ""))
-    if show_estimates and any(_estimate_marker(state, i) for i in range(5)):
-        text += "\nEST ! yes  ~ likely  ? uncertain  (estimate only)"
-    return text
+        first = f"{status}HP {hp}%   STA {sta}%   STIM {stim}"
+    separator = " | " if mode == "compact" else "\n"
+    return separator.join(item for item in (first, signal, weapon, icons, posture) if item)
 
 
 def _apply_clickthrough(root) -> None:
@@ -945,17 +761,10 @@ def run_feed(log_path: str, *, feedback: LimbFeedbackConfig | None = None,
                 state = replace(state, icon_count=icons["count"],
                                 icon_parts=tuple(icons["parts"]))
             now = state.now if state.now is not None else time.monotonic()
-            allow_zero = True
-            if state.limb_est is not None:
-                allow_zero = any(getattr(p, "broken", "no") == "yes"
-                                 for p in state.limb_est)
-            commands = limb.update(state.levels, now,
-                                   valid=state.valid and not state.dead,
-                                   allow_zero=allow_zero)
+            commands = limb.update(state.leg_break, now)
             commands += stim.update(state, now)
-            any_zero = state.levels is not None and any(v == 0 for v in state.levels)
             if mock is not None:
-                mock.tick(now, any_zero and allow_zero)
+                mock.tick(now, limb.sustain_active)
                 if commands:
                     mock.apply(commands, now)
             outputs = mock.outputs(now) if mock is not None else None
@@ -1056,12 +865,6 @@ def main(argv: list[str] | None = None) -> int:
                         default="until_heal")
     parser.add_argument("--sustain-max", type=float, default=8.0)
     parser.add_argument("--sustain-strength", type=int, default=6)
-    parser.add_argument("--minor-3-2-strength", type=int, default=8)
-    parser.add_argument("--minor-3-2-duration", type=float, default=0.6)
-    parser.add_argument("--minor-2-1-strength", type=int, default=12)
-    parser.add_argument("--minor-2-1-duration", type=float, default=0.8)
-    parser.add_argument("--severe-1-0-strength", type=int, default=28)
-    parser.add_argument("--severe-1-0-duration", type=float, default=2.0)
     parser.add_argument("--stim-strength-4", default="0,8,15,25,34",
                         help="used-count order: 4/4,3/4,2/4,1/4,0/4")
     parser.add_argument("--stim-strength-6", default="0,6,12,18,24,30,34",
@@ -1085,12 +888,6 @@ def main(argv: list[str] | None = None) -> int:
         strength_4 = tuple(int(v) for v in args.stim_strength_4.split(","))
         strength_6 = tuple(int(v) for v in args.stim_strength_6.split(","))
         feedback = LimbFeedbackConfig(
-            minor_3_to_2_strength=args.minor_3_2_strength,
-            minor_3_to_2_duration=args.minor_3_2_duration,
-            minor_2_to_1_strength=args.minor_2_1_strength,
-            minor_2_to_1_duration=args.minor_2_1_duration,
-            severe_1_to_0_strength=args.severe_1_0_strength,
-            severe_1_to_0_duration=args.severe_1_0_duration,
             sustain_mode=args.sustain_mode,
             sustain_max_seconds=args.sustain_max,
             sustain_strength=args.sustain_strength)

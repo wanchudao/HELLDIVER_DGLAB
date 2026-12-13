@@ -64,7 +64,7 @@ class FeedbackPage(ttk.Frame):
         stim = self._card(body, "治疗针", "读取剩余针数，确认自扎针和治疗事件。", "stim")
         self._built_in(stim, "stim")
         self._button(stim, "治疗强度与波形", app.feedback_settings)
-        limb = self._card(body, "肢体与 DEBUFF", "损伤档位为 0 时需同部位图标确认。", "limb")
+        limb = self._card(body, "肢体与 DEBUFF", "自定义断腿规则直接读取游戏标记。请在 F9 开启 Diagnostics，无需图标模板。", "limb")
         self._built_in(limb, "limb")
         self._wrap_label(limb, textvariable=app.icon_asset_status).pack(fill="x", pady=(1, 3))
         self._button(limb, "图标读取设置", lambda: app.navigate("sources"))

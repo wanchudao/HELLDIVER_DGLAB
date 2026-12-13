@@ -61,7 +61,8 @@ class NativeOverlayTests(unittest.TestCase):
         overlay.update(settings, state, "反馈运行中")
         toplevel.assert_called_once()
         full = label.return_value.configure.call_args.kwargs["text"]
-        self.assertIn("TIER 0-3", full)
+        self.assertIn("断腿状态", full)
+        self.assertNotIn("TIER", full)
         self.assertIn("DEBUFF 1", full)
         settings["overlay_mode"] = "off"
         overlay.update(settings, state, "反馈运行中")

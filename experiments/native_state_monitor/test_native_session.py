@@ -106,6 +106,60 @@ class NativeSessionTests(unittest.TestCase):
         self.arm()
         self.assertTrue(self.bridge.enabled)
 
+    def _leg_frame(self, mask, zone="ffffffffffffffff", **extra):
+        flags = f"{(1 << 51) | (mask << 47):016x}" if mask is not None else None
+        self.feed(zone_health_sample=None, flags=[flags, None, None],
+                  zone_diagnostic=dict(status="read", lua_type="string", value=zone), **extra)
+
+    def test_leg_rules_follow_native_flags_only_across_both_mixer_modes(self):
+        for priority in (False, True):
+            with self.subTest(priority=priority):
+                self.settings["playback_priority"]["enabled"] = priority
+                self.configure_rules([
+                    dict(id="anyleg", name="anyleg", mode="sustain", strength_a=9, strength_b=0,
+                         conditions=[dict(field="limb.any_leg_broken", operator="eq", value=True)]),
+                    dict(id="both", name="both", mode="sustain", strength_a=0, strength_b=11,
+                         conditions=[dict(field="limb.leg_break", operator="eq", value="both")]),
+                ])
+                self._leg_frame(0)
+                self.assertTrue(self.session.set_enabled(True))
+                for mask, levels, expected in [
+                        (0, "ffffffffff55ffff", (0, 0)), (0, "ffffffffff00ffff", (0, 0)),
+                        (1, "ffffffffffffffff", (9, 0)), (2, "ffffffffff00ffff", (9, 0)),
+                        (3, "ffffffffff00ffff", (9, 11)), (3, "ffffffffff77ffff", (9, 11)),
+                        (0, "ffffffffff00ffff", (0, 0)), (3, "ffffffffffffffff", (9, 11)),
+                        (None, "ffffffffff00ffff", (0, 0))]:
+                    self._leg_frame(mask, levels)
+                    self.assertEqual(tuple(a[0] for a in self.hp_output()), expected)
+                    self.assertIsNone(self.session.state.icon_observation)
+                self._leg_frame(3)
+                self._leg_frame(3, hp=0)
+                self.assertFalse(self.session.active_rules)
+                self.assertEqual(tuple(a[0] for a in self.hp_output()), (0, 0))
+                self._leg_frame(0, avatar_generation=1)
+                self.assertFalse(self.session.active_rules)
+
+    def test_leg_break_no_retrigger_on_tier_change_stale_clears_and_pauses(self):
+        self.configure_rules([dict(id="both", name="both", mode="sustain",
+            conditions=[dict(field="limb.leg_break", operator="eq", value="both")])])
+        self._leg_frame(0)
+        self.assertTrue(self.session.set_enabled(True))
+        self._leg_frame(3)
+        self.assertEqual([c.reason for c in self.session.last_commands], ["both"])
+        self._leg_frame(3, "ffffffffff00ffff")
+        self.assertFalse(self.session.last_commands)
+        self.clock += .75
+        self.session.poll()
+        self.assertFalse(self.bridge.enabled)
+        self.assertEqual(self.hp_output()[0][0], 0)
+        self._leg_frame(3)
+        self.assertEqual(self.hp_output()[0][0], 0)
+        self.assertTrue(self.session.set_enabled(True))
+        self._leg_frame(3)
+        self.session.set_enabled(False)
+        self._leg_frame(3)
+        self.assertEqual(self.hp_output()[0][0], 0)
+
     def _start_ultimatum_rule(self):
         self.configure_rules([dict(
             id="empty", name="empty", mode="sustain", strength_a=12,
