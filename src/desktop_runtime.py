@@ -24,6 +24,18 @@ def backend_paths():
     return Path(node), ROOT / "official_v2/socket/v2/backend/src/managed.js"
 
 
+def backend_modules(entry: Path) -> Path | None:
+    """Find the local install or the locked runtime installed by the source build."""
+    candidates = [entry.parent.parent / "node_modules"]
+    if not getattr(sys, "frozen", False) and entry.is_relative_to(ROOT / "official_v2"):
+        candidates.append(ROOT / "packaging/backend/node_modules")
+    for directory in candidates:
+        if all((directory / name / "package.json").is_file()
+               for name in ("ws", "uuid", "winston", "dotenv")):
+            return directory
+    return None
+
+
 def validate_display(size, hud_settings=None, *, preview=False):
     """Validate before starting a backend or creating a session."""
     from src.hud_settings import validate_settings
@@ -118,6 +130,10 @@ class OfficialBackend:
         if not node.is_file() or not entry.is_file():
             raise RuntimeError("内置后端文件缺失，请完整解压整个软件包。")
         env = dict(os.environ, PORT="0", HELLDIVER_MANAGED="1", LOG_LEVEL="warn")
+        modules = backend_modules(entry)
+        if modules is not None and modules != entry.parent.parent / "node_modules":
+            # Node already searches next to the script. Only extend this child's lookup.
+            env["NODE_PATH"] = os.pathsep.join(filter(None, (str(modules), env.get("NODE_PATH"))))
         self.process = subprocess.Popen(
             [str(node), str(entry)], cwd=self.directory, env=env,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,

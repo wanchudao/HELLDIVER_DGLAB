@@ -13,6 +13,13 @@ npm ci --omit=dev --prefix packaging/backend
 
 打开 `release/native_r8/HELLDIVER_Native_Test/HELLDIVER_Native_Test.exe`。运行时保留同目录的 `_internal`。构建会将构建机的 `node.exe`、仓库中的 SOCKET v2 后端源码，以及 `packaging/backend/package-lock.json` 锁定的生产依赖一同打包。构建产物中的 Python 和 Node 运行时可供目标机直接使用。
 
+也可以直接从源码启动。完成上面的 Python 依赖安装和 `npm ci` 后，在仓库根目录运行以下命令。启动器会先查找后端源码旁的依赖，再查找 `packaging/backend/node_modules`。检查结果中的 `ready` 为 `true` 表示必需依赖已就绪，`optional` 列出可选资源的状态。
+
+```powershell
+.\.venv\Scripts\python.exe experiments/native_state_monitor/native_app.py --check
+.\start_native.bat
+```
+
 ## 数据与设备
 
 实机读数依赖外部的 Chef Shared Loader 1.5.3 和生成兼容 JSONL 的 Native State 0.3.8。武器扩展读数还需要 Held Weapon Probe 0.1.7。该组合面向 Steam build 26568081，游戏升级后应重新核对数据可读性。这些游戏端组件需自行安装。桌面程序在「数据与设备」尾读 `%APPDATA%\Arrowhead\Helldivers2\helldiver_native_state.log`，也可以在此选择其他兼容日志。

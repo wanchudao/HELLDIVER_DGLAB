@@ -222,7 +222,7 @@ class _FeedbackBridge:
              dead: bool = False, hp: float | None = None,
              low_health: bool = False, death_active: bool = False, healing: bool = False,
              limb_zero: bool | None = None, low_health_strengths=None, rule_layers=(), cancelled_rule_ids=(),
-             frame_commands=()) -> dict:
+             frame_commands=(), avatar_changed: bool = False) -> dict:
         """Only calls with ``valid=True`` renew the native frame lease."""
         with self._lock:
             now = self._clock() if now is None else now
@@ -247,8 +247,8 @@ class _FeedbackBridge:
                     return self.status()
                 if self._enabled and self._last_frame is not None and not self._fresh(now):
                     self.stop("stale")
-                if self._enabled and bool(dead) != self._dead:
-                    # Death and respawn discard all pulses from the previous life.
+                if self._enabled and (avatar_changed or bool(dead) != self._dead):
+                    # Clear the old life without re-arming a new pair or an expired session.
                     self._sender.stop_output()
                     self._sustain = False
                 self._valid = True

@@ -312,6 +312,46 @@ class NativeSessionTests(unittest.TestCase):
         self.feed(hp=0)
         self.assertFalse(self.session.set_enabled(True))
 
+    def test_first_frame_after_start_can_report_death_once(self):
+        self.feed()
+        self.assertTrue(self.session.set_enabled(True))
+        self.feed(hp=0)
+        self.assertEqual([c.kind for c in self.session.last_commands], ["death_pulse"])
+        self.feed(hp=0)
+        self.assertEqual(self.session.last_commands, [])
+
+    def test_respawn_after_missed_polls_requires_explicit_restart(self):
+        self.arm()
+        self.feed(hp=0)
+        # A delayed worker can receive the respawn before polling the timeout.
+        self.clock += .7
+        self.feed(avatar_generation=1, hp=50)
+        self.assertFalse(self.bridge.enabled)
+        self.assertEqual(self.bridge.reason, "stale")
+        self.assertEqual(self.hp_output(), ((0, ""), (0, "")))
+        self.feed(avatar_generation=1, hp=50)
+        self.assertFalse(self.bridge.enabled)
+        self.assertTrue(self.session.set_enabled(True))
+
+    def test_respawn_on_a_new_pair_requires_explicit_restart(self):
+        self.arm()
+        self.feed(hp=0)
+        self.bridge._sender.pairing_token = lambda: 2
+        self.feed(avatar_generation=1, hp=50)
+        self.assertFalse(self.bridge.enabled)
+        self.assertEqual(self.bridge.reason, "connection_changed")
+        self.assertEqual(self.hp_output(), ((0, ""), (0, "")))
+        self.assertTrue(self.session.set_enabled(True))
+
+    def test_generation_change_without_death_clears_previous_pulses(self):
+        self.configure_hp(drop=dict(enabled=True, minimum=5, window=0, duration=2))
+        self.arm()
+        self.feed_hp(90)
+        self.assertGreater(self.hp_output()[0][0], 0)
+        self.feed_hp(100, avatar_generation=1)
+        self.assertTrue(self.bridge.enabled)
+        self.assertEqual(self.hp_output(), ((0, ""), (0, "")))
+
     def test_challenge_survives_a_valid_respawn_and_f8_resets_it(self):
         self.session.vitals.death_feedback_mode = "until_reset"
         self.arm()

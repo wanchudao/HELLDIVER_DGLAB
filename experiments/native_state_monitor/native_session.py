@@ -69,13 +69,16 @@ class NativeSession:
             return False
         if not self.state.valid or self.state.dead or self.clock() - self._last_read > 0.6:
             return False
-        self.bridge.set_enabled(True)
-        enabled = self.bridge.enabled
-        if enabled and self.hp_feedback is not None:
-            self.hp_feedback.update(self.state, self.clock())
-        if enabled and self.rules.rules:
-            self.rules.update(observations(self.state, source=self.custom_source), self.clock(), seed=True)
-        return enabled
+        if not self.bridge.set_enabled(True):
+            return False
+        # Seed the live baseline without playing events from before the start.
+        now = self.clock()
+        self.vitals.update(self.state, now)
+        if self.hp_feedback is not None:
+            self.hp_feedback.update(self.state, now)
+        if self.rules.rules:
+            self.rules.update(observations(self.state, source=self.custom_source), now, seed=True)
+        return True
 
     def _read_icons(self, state: HudState, now: float) -> dict | None:
         if self.icon_reader is None:
@@ -135,15 +138,13 @@ class NativeSession:
             avatar = (state.session, state.generation)
             respawned = (state.valid and not state.dead and self.state.valid and self.state.dead
                          and state.session == self.state.session)
-            resume_after_respawn = False
-            if avatar != self._avatar:
-                if self._avatar is not None:
-                    resume_after_respawn = (state.valid and avatar[0] == self._avatar[0]
-                                            and self.bridge.enabled)
+            avatar_changed = avatar != self._avatar
+            if avatar_changed:
+                same_session = self._avatar is not None and avatar[0] == self._avatar[0]
+                if self._avatar is not None and not same_session:
                     self.bridge.stop()
-                self._reset_controllers(preserve_challenge=(self._avatar is not None
-                                                            and avatar[0] == self._avatar[0]))
-                if resume_after_respawn and respawned and self.rules.rules:
+                self._reset_controllers(preserve_challenge=same_session)
+                if self.bridge.enabled and respawned and self.rules.rules:
                     self.rules.update(observations(self.state), now, seed=True, dead=True)
                 self._avatar = avatar
                 self._icon_result = None
@@ -186,7 +187,7 @@ class NativeSession:
             else:
                 self._healing_until = -float("inf")
             layers, outgoing = (), []
-            if self.rules.rules and (self.bridge.enabled or resume_after_respawn):
+            if self.rules.rules and self.bridge.enabled:
                 values = observations(state, source=self.custom_source,
                                       self_stim=self.stim.self_stim_detected,
                                       heal_detected=self.stim.heal_detected, respawned=respawned)
@@ -202,9 +203,7 @@ class NativeSession:
                 continuous["rule_layers"] = layers
                 if self.playback_enabled:
                     continuous["cancelled_rule_ids"] = revoked_rule_ids | self.rules.invalid_rule_ids
-            self.bridge.tick(now, **continuous)
-            if resume_after_respawn and self.bridge.set_enabled(True):
-                self.bridge.tick(now, **continuous)
+            self.bridge.tick(now, avatar_changed=avatar_changed, **continuous)
             revoked_rule_ids = frozenset()
             if self.bridge.enabled:
                 if not self.playback_enabled:

@@ -993,7 +993,7 @@ class NativeApp:
 
 def check_environment() -> int:
     import importlib
-    from src.desktop_runtime import backend_paths
+    from src.desktop_runtime import backend_modules, backend_paths
     missing = []
     for name in ("tkinter", "mss", "numpy", "cv2", "websocket", "qrcode", "PIL"):
         try:
@@ -1006,9 +1006,13 @@ def check_environment() -> int:
         icon_live.load_templates()
     except (ImportError, OSError, ValueError) as exc:
         icon_templates = str(exc)
-    node, backend = backend_paths()
-    if not node.is_file() or not backend.is_file() or not (backend.parent.parent / "node_modules/ws").is_dir():
-        missing.append("official backend runtime")
+    try:
+        node, backend = backend_paths()
+    except RuntimeError as exc:
+        missing.append(str(exc))
+    else:
+        if not node.is_file() or not backend.is_file() or backend_modules(backend) is None:
+            missing.append("official backend runtime")
     print(json.dumps({"ready": not missing, "missing": missing,
                       "optional": {"hud_templates": icon_templates}}, ensure_ascii=False))
     return 2 if missing else 0

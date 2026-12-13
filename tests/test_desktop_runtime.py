@@ -65,6 +65,36 @@ def test_worker_uses_absolute_own_entry_and_session_paths(tmp_path):
     assert 'dghub' not in ' '.join(cmd).lower()
 
 
+def test_source_backend_finds_packaging_modules_only_for_its_child(tmp_path, monkeypatch):
+    monkeypatch.setattr(desktop, "ROOT", tmp_path)
+    monkeypatch.setenv("NODE_PATH", "original")
+    node = tmp_path / "node.exe"
+    node.touch()
+    monkeypatch.setattr(desktop.shutil, "which", lambda name: str(node))
+    _, entry = desktop.backend_paths()
+    entry.parent.mkdir(parents=True)
+    entry.touch()
+    modules = tmp_path / "packaging/backend/node_modules"
+    for name in ("ws", "uuid", "winston", "dotenv"):
+        assert desktop.backend_modules(entry) is None
+        (modules / name).mkdir(parents=True)
+        (modules / name / "package.json").touch()
+    assert desktop.backend_modules(entry) == modules
+
+    def launch(command, **kwargs):
+        assert command == [str(node), str(entry)]
+        assert kwargs["env"]["NODE_PATH"].split(desktop.os.pathsep) == [str(modules), "original"]
+        raise RuntimeError("launch intercepted")
+
+    monkeypatch.setattr(desktop.subprocess, "Popen", launch)
+    with pytest.raises(RuntimeError, match="launch intercepted"):
+        desktop.OfficialBackend(tmp_path).start()
+    assert desktop.os.environ["NODE_PATH"] == "original"
+
+    monkeypatch.setattr(desktop.sys, "frozen", True, raising=False)
+    assert desktop.backend_modules(entry) is None
+
+
 def test_backend_close_only_stops_owned_process():
     calls=[]
     class Process:
