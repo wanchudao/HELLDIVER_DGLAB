@@ -15,6 +15,8 @@ if str(ROOT) not in sys.path:
 import native_settings
 from native_hp import initial_settings
 from native_output import NativeMockFeedbackBridge
+from native_hud import render
+from native_rules import observations
 from native_session import NativeSession
 
 
@@ -103,6 +105,77 @@ class NativeSessionTests(unittest.TestCase):
         self.assertEqual(self.session.last_outputs, {})
         self.arm()
         self.assertTrue(self.bridge.enabled)
+
+    def _start_ultimatum_rule(self):
+        self.configure_rules([dict(
+            id="empty", name="empty", mode="sustain", strength_a=12,
+            conditions=[dict(field="weapon.ultimatum.chamber", operator="eq", value="empty"),
+                        dict(field="weapon.ultimatum.rounds", operator="eq", value=0)])])
+        self.arm()
+        ready = dict(type="ultimatum", capacity=1, rounds=1, magazines=0,
+                     chamber_state="ready", chamber_empty=False)
+        empty = dict(ready, rounds=0, chamber_state="empty", chamber_empty=True)
+        self.feed(weapon=ready)
+        self.assertEqual(self.hp_output()[0][0], 0)
+        self.feed(weapon=empty)
+        self.assertEqual(self.hp_output()[0][0], 12)
+        self.assertEqual([c.reason for c in self.session.last_commands], ["empty"])
+        return ready, empty
+
+    def test_ultimatum_hold_across_switches_until_confirmed_ready(self):
+        ready, empty = self._start_ultimatum_rule()
+        other = dict(ready, type="eruptor", rounds=4, capacity=5)
+        pending = dict(ready, chamber_state="unknown", rounds=None)
+        for weapon in [None] * 80 + [other, pending, empty, None, empty]:
+            self.feed(weapon=weapon)
+            state = self.session.state
+            values = observations(state)
+            self.assertEqual(values.get("weapon.kind"), (weapon or {}).get("type"))
+            self.assertEqual(values["weapon.ultimatum.chamber"], "empty")
+            self.assertEqual(values["weapon.ultimatum.rounds"], 0)
+            self.assertEqual(state.ultimatum_empty_retained, weapon != empty)
+            self.assertEqual("上次确认" in render(state), weapon != empty)
+            if weapon is None or weapon == other:
+                self.assertNotIn("weapon.ultimatum.reserve", values)
+            self.assertEqual(self.hp_output()[0][0], 12)
+            self.assertFalse(self.session.last_commands)
+        self.feed(weapon=ready)
+        self.assertEqual(self.hp_output()[0][0], 0)
+        self.feed(weapon=None)
+        self.assertNotIn("weapon.ultimatum.chamber", observations(self.session.state))
+        self.assertFalse(self.session.state.retained_weapon_text)
+        self.feed(weapon=empty)
+        self.assertEqual([c.reason for c in self.session.last_commands], ["empty"])
+
+    def test_ultimatum_hold_ends_at_death_mission_or_avatar_boundary(self):
+        for reset in (dict(hp=0), dict(valid=False, reason="not_in_mission"),
+                      dict(avatar_generation=1), dict(session="next-session")):
+            with self.subTest(reset=reset):
+                self._start_ultimatum_rule()
+                self.feed(weapon=None)
+                self.assertTrue(self.session.state.ultimatum_empty_retained)
+                self.feed(**reset)
+                self.assertFalse(self.session.state.ultimatum_empty_retained)
+                self.assertNotIn("empty", self.session.active_rules)
+                self.assertEqual(self.hp_output()[0][0], 0)
+                self.feed(weapon=None)
+                self.assertNotIn("weapon.ultimatum.chamber", observations(self.session.state))
+
+    def test_ultimatum_hold_never_keeps_output_after_pause_or_stale_log(self):
+        self._start_ultimatum_rule()
+        self.feed(weapon=None)
+        self.session.set_enabled(False)
+        self.feed(weapon=None)
+        self.assertEqual(self.hp_output()[0][0], 0)
+        self.assertTrue(self.session.set_enabled(True))
+        self.feed(weapon=None)
+        self.assertEqual(self.hp_output()[0][0], 12)
+        self.clock += .7
+        self.session.poll()
+        self.assertFalse(self.session.state.ultimatum_empty_retained)
+        self.assertEqual(self.hp_output()[0][0], 0)
+        self.feed(weapon=None)
+        self.assertEqual(self.hp_output()[0][0], 0)
 
     def test_hp_low_confirmation_drop_window_duration_and_independent_mix(self):
         self.settings["sender"].update(max_strength=25, max_strength_b=30)

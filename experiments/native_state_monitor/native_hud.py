@@ -65,6 +65,52 @@ class HudState:
     weapon_probe: dict | None = None
     hp_value: float | None = None
     hp_max: float | None = None
+    # Read-only evidence. Existing rules and the estimator still receive only
+    # the legacy levels, never projected 0..15 values or guessed red icons.
+    zone_wide: str | None = None
+    flag_word: int | None = None
+    # This is independent of 'weapon', which always describes the current hand.
+    ultimatum_empty_retained: bool = False
+
+    @property
+    def retained_weapon_text(self) -> str:
+        return "最后通牒  空膛（上次确认）" if self.ultimatum_empty_retained else ""
+
+    @property
+    def display_levels(self) -> tuple[int, int, int, int, int] | None:
+        if self.zone_wide is None:
+            return self.levels
+        # Low nibble is the head. As in the narrow layout, show groups 1..5.
+        chest, la, ra, ll, rl = self.zone_wide[-2:-7:-1]
+        return int(chest, 16), int(la, 16), int(ra, 16), int(ll, 16), int(rl, 16)
+
+    @property
+    def leg_flags(self) -> int | None:
+        """Candidate pair in the local avatar's first flag word, LSB = 0."""
+        levels = self.display_levels
+        if not self.valid or self.dead or levels is None or self.flag_word is None:
+            return None
+        # These two observed layouts move the pair and a nearby common bit
+        # together. Reject a conflicting layout instead of keying on build ID.
+        wide = self.zone_wide is not None
+        anchor = (self.flag_word >> 50) & 3
+        if anchor not in (0, 2 if wide else 1):
+            return None
+        mask = (self.flag_word >> (47 if wide else 46)) & 3
+        # Zero by itself never asserts an injury. Reject inconsistent signals
+        # without guessing the left/right order from a double-leg sample.
+        if mask.bit_count() > levels[-2:].count(0):
+            return None
+        return mask
+
+    @property
+    def leg_signal_text(self) -> str:
+        if not self.valid or self.dead or self.display_levels is None:
+            return ""
+        if self.flag_word is None and self.zone_wide is None:
+            return ""
+        label = {0: "未亮", 1: "单腿", 2: "单腿", 3: "双腿"}.get(self.leg_flags, "未确认")
+        return f"断腿信号  {label}"
 
     @property
     def worst_level(self) -> int | None:
@@ -88,12 +134,14 @@ class HudModel:
         self._stream_status = "waiting"
         self._estimator = LimbEstimator()
         self._head_tier: int | None = None
+        self._ultimatum_empty = False
 
     def _unknown(self, reason: str | None, *, seq: int | None = None,
                  now: float | None = None, hp_raw: int | float | None = None) -> HudState:
         self._levels = None
         self._raw = None
         self._dead = None
+        self._ultimatum_empty = False
         return HudState(valid=False, reason=reason, session=self._session,
                         generation=self._generation, seq=seq, now=now, hp_raw=hp_raw)
 
@@ -133,7 +181,22 @@ class HudModel:
         if self._dead != dead:
             self._levels = None
             self._raw = None
+            # A session/avatar change also resets _dead to None.
+            self._ultimatum_empty = False
         self._dead = dead
+
+        # An absent weapon, a different weapon or an intermediate reading is
+        # not a confirmed recovery. Never cache the hand binding or reserve.
+        weapon = observation.weapon or {}
+        confirmed_empty = False
+        if not dead and weapon.get("type") == "ultimatum":
+            chamber = weapon.get("chamber_state")
+            if (chamber == "empty" and weapon.get("rounds") == 0
+                    and weapon.get("chamber_empty") is not False):
+                self._ultimatum_empty = confirmed_empty = True
+            elif (chamber == "ready" and weapon.get("rounds") == 1
+                  and weapon.get("chamber_empty") is not True):
+                self._ultimatum_empty = False
 
         if observation.zone_raw is not None:
             try:
@@ -145,9 +208,10 @@ class HudModel:
                 self._levels = (six[1], six[2], six[3], six[4], six[5])
                 self._raw = observation.zone_raw
                 self._head_tier = six[0]
-        elif observation.zone_reason is not None:
+        elif observation.zone_reason is not None or observation.zone_wide is not None:
             self._levels = None
             self._raw = None
+            self._head_tier = None
 
         hp_pct = None
         if observation.hp is not None and observation.max_hp:
@@ -185,12 +249,16 @@ class HudModel:
 
         return HudState(hp_pct=hp_pct, stamina_pct=stamina_pct,
                         levels=self._levels, raw=self._raw,
+                        zone_wide=observation.zone_wide if not dead else None,
+                        flag_word=(int(observation.flags[0], 16) if not dead
+                                   and observation.flags and observation.flags[0] else None),
                         stim_current=stim_current,
                         stim_capacity=self._stim_capacity, valid=True,
                         reason=None, session=self._session,
                         generation=self._generation, seq=observation.seq,
                         now=observation.t, hp_raw=observation.hp_raw, dead=dead,
                         hp_value=observation.hp, hp_max=observation.max_hp, weapon=observation.weapon,
+                        ultimatum_empty_retained=self._ultimatum_empty and not confirmed_empty,
                         posture=observation.posture,
                         weapon_objects=observation.weapon_objects,
                         weapon_probe=observation.weapon_probe,
@@ -562,6 +630,7 @@ class NativeFeedbackLogger:
             "stamina_pct": None if state.stamina_pct is None else round(state.stamina_pct, 3),
             "levels": list(state.levels) if state.levels is not None else None,
             "weapon": state.weapon,
+            "ultimatum_empty_retained": state.ultimatum_empty_retained,
             "icon_count": state.icon_count,
             "icon_parts": list(state.icon_parts) if state.icon_parts else None,
             "icon_observation": state.icon_observation,
@@ -570,6 +639,9 @@ class NativeFeedbackLogger:
             "weapon_objects": state.weapon_objects,
             "weapon_probe": state.weapon_probe,
             "zone_raw": state.raw,
+            "zone_wide": state.zone_wide,
+            "zone_wide_levels": state.display_levels if state.zone_wide is not None else None,
+            "leg_flags": state.leg_flags,
             "stim": state.stim_current,
             "stim_capacity": state.stim_capacity,
             "commands": [
@@ -739,14 +811,17 @@ def render(state: HudState, mode: str = "standard", *, show_estimates: bool = Tr
     """Render measured tiers and visual icons, optionally adding legacy estimates."""
     if mode not in ("standard", "compact", "streamer"):
         raise ValueError("mode must be standard, compact, or streamer")
-    chest, la, ra, ll, rl = _tier(state.levels)
+    chest, la, ra, ll, rl = _tier(state.display_levels)
+    wide = state.zone_wide is not None
+    if wide:
+        show_estimates = False
     if show_estimates:
         chest += _estimate_marker(state, 0)
         la += _estimate_marker(state, 1)
         ra += _estimate_marker(state, 2)
         ll += _estimate_marker(state, 3)
         rl += _estimate_marker(state, 4)
-    tier_label = "" if show_estimates else "TIER 0-3 | "
+    tier_label = "部位值 0-15 | " if wide else ("" if show_estimates else "TIER 0-3 | ")
     rl_display = rl + ("*" if RIGHT_LEG_PROVISIONAL else "")
     hp = _pct(state.hp_pct)
     status = "DEAD " if state.dead else ""
@@ -757,6 +832,10 @@ def render(state: HudState, mode: str = "standard", *, show_estimates: bool = Tr
     if state.stim_current is not None and state.stim_capacity is not None:
         stim = f"{state.stim_current}/{state.stim_capacity}"
     weapon = format_weapon(state.weapon)
+    if state.retained_weapon_text:
+        separator = " | " if mode == "compact" else "\n"
+        weapon = separator.join(part for part in (weapon, state.retained_weapon_text) if part)
+    signal = state.leg_signal_text
     icons = None
     if state.icon_count is not None:
         names = {"chest": "CHEST", "arm_left": "LA", "arm_right": "RA",
@@ -775,19 +854,31 @@ def render(state: HudState, mode: str = "standard", *, show_estimates: bool = Tr
     if mode == "compact":
         return (f"{status}HP{hp} STA{sta} STIM{stim} | {tier_label}C{chest} "
                 f"L{la} R{ra} L{ll} R{rl_display}"
+                + (f" | {signal}" if signal else "")
                 + (f" | {weapon}" if weapon else "")
                 + (f" | {icons}" if icons else "")
                 + (f" | {posture}" if posture else ""))
     if mode == "streamer":
         return (f"{status}HP {hp}  STA {sta}  STIM {stim}\n"
                 f"{tier_label}C{chest}  L{la} R{ra}  L{ll} R{rl_display}"
+                + (f"\n{signal}" if signal else "")
                 + (f"\n{weapon}" if weapon else "")
                 + (f"\n{icons}" if icons else "")
                 + (f"\n{posture}" if posture else ""))
-    text = (f"{status}HP {hp}%   STA {sta}%   STIM {stim}\n"
-            f"{tier_label}CHEST {chest}\n"
-            f"LA {la}   RA {ra}\n"
-            f"LL {ll}   RL {rl_display}"
+    if wide:
+        if state.hp_value is not None and state.hp_max:
+            hp = f"{state.hp_value:g}/{state.hp_max:g} · {hp}"
+        body = (f"{tier_label}胸 {chest}\n"
+                f"左臂 {la}   右臂 {ra}\n"
+                f"左腿 {ll}   右腿 {rl}")
+    elif not show_estimates and state.valid and state.display_levels is None:
+        body = "等待增援" if state.dead else "暂无部位读数，检查 F9 中的 Diagnostics"
+    else:
+        body = (f"{tier_label}CHEST {chest}\n"
+                f"LA {la}   RA {ra}\n"
+                f"LL {ll}   RL {rl_display}")
+    text = (f"{status}HP {hp}%   STA {sta}%   STIM {stim}\n{body}"
+            + (f"\n{signal}" if signal else "")
             + (f"\n{weapon}" if weapon else "")
             + (f"\n{icons}" if icons else "")
             + (f"\n{posture}" if posture else ""))

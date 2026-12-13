@@ -35,6 +35,9 @@ class NativeOverlay:
         compact = mode == "compact"
         if compact:
             body = _compact_text(state)
+        elif not state.valid:
+            body = {"not_in_mission": "等待进入任务", "stale": "读数已过期",
+                    "waiting": "等待游戏数据"}.get(state.reason, "等待有效的角色读数")
         else:
             detail_mode = "streamer" if settings["mode"] == "streamer" else "standard"
             body = render(state, detail_mode, show_estimates=False)

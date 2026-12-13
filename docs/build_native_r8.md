@@ -22,7 +22,9 @@ npm ci --omit=dev --prefix packaging/backend
 
 ## 数据与设备
 
-实机读数依赖外部的 Chef Shared Loader 1.5.3 和生成兼容 JSONL 的 Native State 0.3.8。武器扩展读数还需要 Held Weapon Probe 0.1.7。该组合面向 Steam build 26568081，游戏升级后应重新核对数据可读性。这些游戏端组件需自行安装。桌面程序在「数据与设备」尾读 `%APPDATA%\Arrowhead\Helldivers2\helldiver_native_state.log`，也可以在此选择其他兼容日志。
+本轮实测使用 [Chef Shared Loader 1.5.3](https://github.com/Th3chef/Chef-Shared-Loader/releases/tag/v1.5.3)、Native State 0.3.9 和 Held Weapon Probe 0.1.8。游戏端组件独立安装，桌面源码不含这些组件。更新时先停用旧版的同名组件。采集器按游戏运行时的字段和类型判断可用性，游戏更新仍可能改变信号含义。桌面程序在「数据与设备」尾读 `%APPDATA%\Arrowhead\Helldivers2\helldiver_native_state.log`，也可以选择其他兼容日志。
+
+在舰桥按 F9，打开 native state monitor 的 **Diagnostics**，进入任务后在完整 HUD 查看部位值。此选项默认关闭。新版 0–15 部位值和断腿标记仅用于显示和记录，旧版 0–3 反馈规则仍按旧格式处理。具体步骤和验证范围见 [R8 安装与验证说明](releases/native-r8-preview.md)。
 
 用「仅测试识别」查看读数时不会连接设备。正式使用时先选手机所在局域网的网卡并扫码配对，进入任务有有效新读数后按 F8。F8 可暂停反馈，「停止全部」结束读取和设备连接。读数过期或连接变化后，输出会停止，恢复后需手动开始。
 
@@ -32,7 +34,7 @@ npm ci --omit=dev --prefix packaging/backend
 
 默认构建使用程序绘制的波形图标。需要替换时，可以将自有 `branding.png` 放在 EXE 同目录，或在打开程序前设置 `HELLDIVER_BRANDING_FILE` 指向完整的本地 PNG。源码构建也可通过同一变量给 PyInstaller 指定要打包的图标。
 
-视觉 DEBUFF 需要一套可读取的本地图标模板。将 `chest.png`、`arm_left.png`、`arm_right.png`、`leg_left.png`、`leg_right.png` 放入 EXE 同目录下的 `icon_cnn/templates`，或在打开程序前设置 `HELLDIVER_HUD_TEMPLATE_DIR` 指向该目录。每张模板须能以灰度图读入，尺寸为 48×48 像素，且应包含有明暗差异的图案。构建时同一变量也可指定随包的模板目录。识别以处于前台的 1920×1080 游戏客户区为准，且原生损伤 0 档须由同部位图标确认。缺少模板时界面会提示，依赖图标的反馈和 0 档确认不可用，HP 等其他原生反馈仍可配置和运行。
+视觉 DEBUFF 需要一套可读取的本地图标模板。将 `chest.png`、`arm_left.png`、`arm_right.png`、`leg_left.png`、`leg_right.png` 放入 EXE 同目录下的 `icon_cnn/templates`，或在打开程序前设置 `HELLDIVER_HUD_TEMPLATE_DIR` 指向该目录。每张模板须能以灰度图读入，尺寸为 48×48 像素，且应包含有明暗差异的图案。构建时同一变量也可指定随包的模板目录。识别以处于前台的 1920×1080 游戏客户区为准，旧格式的损伤 0 档须由同部位图标确认。缺少模板时界面会提示，依赖图标的反馈和 0 档确认不可用，HP 等其他原生反馈仍可配置和运行。
 
 本次新增源码不包含本地预览包、游戏标识素材、HUD 采集图、采样日志或个人设置。再分发自建包时应保留随包组件的许可和来源声明。界面和后端使用的第三方组件见 [第三方来源与运行库说明](third_party_notices.md)。
 

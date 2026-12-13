@@ -181,6 +181,11 @@ def observations(state, *, source=None, commands=(), self_stim=False, heal_detec
                        f"weapon.{kind}.chamber": chamber if chamber in _CHAMBERS else None})
     elif kind == "recoilless":
         values["weapon.recoilless.chamber_empty"] = (weapon.get("raw_fields") or {}).get("chamber_empty")
+    if state.ultimatum_empty_retained:
+        # The probe defines the Ultimatum's 0/1 count from the same chamber
+        # state. Keep both conditions continuous but never spoof weapon.kind.
+        values["weapon.ultimatum.chamber"] = "empty"
+        values["weapon.ultimatum.rounds"] = 0
     if source is not None and source.sample.status == "ready":
         prefix = f"custom.{source.manifest.source_id}."
         values.update({prefix + key: value for key, value in source.sample.values.items()})

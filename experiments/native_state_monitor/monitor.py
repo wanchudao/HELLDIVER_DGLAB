@@ -238,6 +238,8 @@ class Observation:
     posture: dict[str, Any] | None = None
     weapon_objects: list[dict[str, Any]] | None = None
     weapon_probe: dict[str, Any] | None = None
+    # Dense type-9 sample. Never coerce it to the sparse, 2-bit tier protocol.
+    zone_wide: str | None = None
 
 
 @dataclass(frozen=True)
@@ -496,6 +498,20 @@ def parse_observation(obj: Any) -> Observation:
         if type(t) not in (int, float) or not math.isfinite(t):
             raise ProtocolError("elapsed_s must be a finite number or null")
     zone_raw, zone_reason = _parse_zone_sample(obj)
+    zone_wide = None
+    if valid and "zone_diagnostic" in obj and zone_raw is None:
+        diagnostic = obj["zone_diagnostic"]
+        if (zone_reason in (None, "zone_format_unverified")
+                and isinstance(diagnostic, dict) and diagnostic.get("status") == "read"
+                and diagnostic.get("lua_type") == "string"):
+            value = diagnostic.get("value")
+            # In the observed 6-zone layout the unused high groups stay full.
+            # Ignore a zero-filled buffer or a different packing scheme.
+            if (isinstance(value, str) and _HEX16.fullmatch(value)
+                    and value[:10].lower() == "f" * 10):
+                zone_wide = value.lower()
+        # A format transition or failed read must also drop cached legacy tiers.
+        zone_reason = zone_reason or ("zone_format_unverified" if zone_wide else "invalid_value")
     return Observation(
         session=session,
         seq=seq,
@@ -511,6 +527,7 @@ def parse_observation(obj: Any) -> Observation:
         t=float(t) if t is not None else None,
         zone_raw=zone_raw,
         zone_reason=zone_reason,
+        zone_wide=zone_wide,
         weapon=_parse_weapon(obj.get("weapon")),
         posture=_parse_posture(obj.get("posture")),
         weapon_objects=_parse_weapon_objects(obj.get("weapon_objects")),
