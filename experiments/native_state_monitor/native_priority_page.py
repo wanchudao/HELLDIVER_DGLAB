@@ -286,7 +286,7 @@ class PlaybackPriorityPage(ttk.Frame):
         running = self.app.is_running()
         guided = self.app.guide_running
         writable = not (running or guided)
-        note = "点顶部「停止全部」后可修改设置。" if running else "结束使用导航后可修改设置。" if guided else ""
+        note = "点顶部的停止按钮后可修改设置。" if running else "结束使用导航后可修改设置。" if guided else ""
         self.lock_note.set(note)
         for control in (self.save_button, self.enable_check, self.timeout_field):
             control.configure(state="normal" if writable else "disabled")

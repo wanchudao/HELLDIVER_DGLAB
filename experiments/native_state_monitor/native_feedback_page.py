@@ -146,7 +146,7 @@ class FeedbackPage(ttk.Frame):
         settings = self.app.settings
         running = self.app.is_running()
         guided = self.app.guide_running
-        lock = "点顶部「停止全部」后可修改规则。" if running else "结束使用导航后可修改规则。" if guided else ""
+        lock = "点顶部的停止按钮后可修改规则。" if running else "结束使用导航后可修改规则。" if guided else ""
         if lock:
             self.lock_note.configure(text=lock)
             self.lock_note.pack(anchor="w", pady=(0, 9), before=self.body)

@@ -1,0 +1,138 @@
+{
+  "id": "helldiver_dglab_r8",
+  "name": "绝地潜兵 2 · R8 反馈",
+  "version": "0.2.0",
+  "sdk": "1",
+  "description": "从本地游戏日志读取角色状态，支持五部位伤势、空膛保持和 A/B 独立反馈。",
+  "entry": "HELLDIVER_DGHub_R8.exe",
+  "capabilities": {
+    "startup_check": true
+  },
+  "config_schema": [
+    {
+      "section": "输出",
+      "fields": [
+        {
+          "key": "output_allowed",
+          "type": "bool",
+          "label": "允许反馈输出",
+          "default": true,
+          "description": "进入任务并取得有效读数后按 F8 开始。关闭会立即申请归零。"
+        }
+      ]
+    },
+    {
+      "section": "R8 波形 → DGHub 预设",
+      "fields": [
+        {
+          "key": "preset_weak_pulse",
+          "type": "preset",
+          "label": "呼吸",
+          "default": "呼吸"
+        },
+        {
+          "key": "preset_official_tide",
+          "type": "preset",
+          "label": "潮汐",
+          "default": "潮汐"
+        },
+        {
+          "key": "preset_official_combo",
+          "type": "preset",
+          "label": "连击",
+          "default": "连击"
+        },
+        {
+          "key": "preset_official_quick",
+          "type": "preset",
+          "label": "快速按捏",
+          "default": "快速按捏"
+        },
+        {
+          "key": "preset_official_rising",
+          "type": "preset",
+          "label": "按捏渐强",
+          "default": "按捏渐强"
+        },
+        {
+          "key": "preset_official_heartbeat",
+          "type": "preset",
+          "label": "心跳节奏",
+          "default": "心跳节奏"
+        },
+        {
+          "key": "preset_official_compression",
+          "type": "preset",
+          "label": "压缩",
+          "default": "压缩"
+        },
+        {
+          "key": "preset_official_steps",
+          "type": "preset",
+          "label": "节奏步伐",
+          "default": "节奏步伐"
+        },
+        {
+          "key": "preset_official_grains",
+          "type": "preset",
+          "label": "颗粒摩擦",
+          "default": "颗粒摩擦"
+        },
+        {
+          "key": "preset_official_bounce",
+          "type": "preset",
+          "label": "渐变弹跳",
+          "default": "渐变弹跳"
+        },
+        {
+          "key": "preset_official_ripple",
+          "type": "preset",
+          "label": "波浪涟漪",
+          "default": "波浪涟漪"
+        },
+        {
+          "key": "preset_official_rain",
+          "type": "preset",
+          "label": "雨水冲刷",
+          "default": "雨水冲刷"
+        },
+        {
+          "key": "preset_official_taps",
+          "type": "preset",
+          "label": "变速敲击",
+          "default": "变速敲击"
+        },
+        {
+          "key": "preset_official_signal",
+          "type": "preset",
+          "label": "信号灯",
+          "default": "信号灯"
+        },
+        {
+          "key": "preset_official_tease1",
+          "type": "preset",
+          "label": "挑逗1",
+          "default": "挑逗1"
+        },
+        {
+          "key": "preset_official_tease2",
+          "type": "preset",
+          "label": "挑逗2",
+          "default": "挑逗2"
+        },
+        {
+          "key": "preset_heal_pulse",
+          "type": "preset",
+          "label": "治疗舒缓（原模板）",
+          "default": "心跳节奏"
+        },
+        {
+          "key": "preset_death_pulse",
+          "type": "preset",
+          "label": "死亡反馈（原模板）",
+          "default": "CS2-死亡"
+        }
+      ]
+    }
+  ]
+}

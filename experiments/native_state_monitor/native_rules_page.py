@@ -157,7 +157,7 @@ class CustomRulesPage(ttk.Frame):
             self._duplicate_button.configure(state="normal" if can_edit and len(self._rules_cache) < 32 else "disabled")
             saved = self._draft_id in self._rules_cache
             self._delete_button.configure(state="normal" if writable and saved else "disabled")
-            self._form_note.set("" if writable else "停止全部后可保存规则。" if can_edit else "结束使用导航后可保存规则。")
+            self._form_note.set("" if writable else "停止读取后可保存规则。" if can_edit else "结束使用导航后可保存规则。")
 
     def _refresh_fields(self):
         source = getattr(self.app, "custom_path", None)

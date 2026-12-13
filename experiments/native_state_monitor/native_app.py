@@ -64,10 +64,15 @@ def _set_text(variable, value):
 
 
 class SessionWorker(threading.Thread):
-    def __init__(self, settings: dict, hardware: bool, messages: queue.Queue) -> None:
+    def __init__(self, settings: dict, hardware: bool, messages: queue.Queue, *,
+                 gateway=None, log_folder=None) -> None:
         super().__init__(name="HD2-native-reader", daemon=True)
         self.settings = copy.deepcopy(settings)
         self.hardware = hardware
+        # Preview can only construct the in-process mixer, even if a caller
+        # accidentally passes the host connection.
+        self.gateway = gateway if hardware else None
+        self.log_folder = log_folder if log_folder is not None else HERE / "logs"
         self.messages = messages
         self.commands = queue.Queue()
         self.cancelled = threading.Event()
@@ -96,7 +101,10 @@ class SessionWorker(threading.Thread):
             from native_output import HardwareFeedbackBridge, NativeMockFeedbackBridge
             from native_session import NativeSession
             config = native_settings.output_config(self.settings)
-            if self.hardware:
+            if self.gateway is not None:
+                from dghub_native.bridge import DGHubFeedbackBridge
+                bridge = DGHubFeedbackBridge(config, self.gateway)
+            elif self.hardware:
                 from src.desktop_runtime import OfficialBackend
                 self.backend = OfficialBackend(HERE, log=lambda line: self.post("notice", line))
                 port = self.backend.start(cancelled=self.cancelled)
@@ -107,18 +115,22 @@ class SessionWorker(threading.Thread):
             if self.cancelled.is_set():
                 return
             if self.settings["icons"]:
-                from icon_live import LiveIconReader, load_templates
                 try:
-                    templates = load_templates()
-                except (OSError, ValueError) as exc:
+                    from icon_live import LiveIconReader, load_templates
+                    local = self.log_folder.parent / "icon_cnn" / "templates"
+                    use_local = (self.log_folder != HERE / "logs" and local.is_dir()
+                                 and not os.environ.get("HELLDIVER_HUD_TEMPLATE_DIR"))
+                    templates = load_templates(local if use_local else None)
+                    reader = LiveIconReader(monitor_index=self.settings["monitor_index"], templates=templates)
+                except (ImportError, OSError, ValueError) as exc:
                     logging.warning("%s (%s)", _ICON_UNAVAILABLE, exc)
                     icon_asset_status = _ICON_UNAVAILABLE
                 else:
-                    reader = LiveIconReader(monitor_index=self.settings["monitor_index"], templates=templates)
                     icon_asset_status = _ICON_READY
             log_name = time.strftime("native_test_%Y%m%d_%H%M%S.jsonl")
-            self.session = NativeSession(self.settings, bridge, HERE / "logs" / log_name,
-                                         icon_reader=reader, mode="live" if self.hardware else "mock")
+            mode = "dghub" if self.gateway is not None else "live" if self.hardware else "mock"
+            self.session = NativeSession(self.settings, bridge, self.log_folder / log_name,
+                                         icon_reader=reader, mode=mode)
             self.post("notice", "读取已启动，反馈暂停。进入任务后按 F8 开始。")
             last_frame = None
             while not self.cancelled.wait(0.05):
@@ -135,13 +147,18 @@ class SessionWorker(threading.Thread):
                             self.post("notice", "反馈已暂停。")
                         else:
                             accepted = self.session.set_enabled(True)
-                            self.post("notice", "反馈已开始。" if accepted else "等待新鲜读数和手机配对。")
+                            waiting = ("等待新读数和 DGHub 设备连接。" if self.gateway is not None
+                                       else "等待新鲜读数和手机配对。")
+                            self.post("notice", "反馈已开始。" if accepted else waiting)
                     elif command == "pause":
                         self.session.set_enabled(False)
                 if self.cancelled.is_set():
                     break
                 self.session.poll()
                 state = self.session.state
+                if self.gateway is not None:
+                    self.gateway.report_source(state.valid)
+                    bridge.flush()
                 frame = state.session, state.generation, state.seq
                 if last_frame != frame and self.session.last_commands:
                     self.post("commands", list(self.session.last_commands))
@@ -166,6 +183,8 @@ class SessionWorker(threading.Thread):
                     if reader is not None:
                         reader.close()
             finally:
+                if self.gateway is not None:
+                    self.gateway.report_source(False)
                 if self.backend is not None:
                     self.backend.close()
                 self.post("stopped", None)
@@ -200,7 +219,8 @@ class FeedbackStore:
 
 
 class NativeApp:
-    def __init__(self, root, settings_path: Path, *, autodetect: bool = True, demo: bool = False) -> None:
+    def __init__(self, root, settings_path: Path, *, autodetect: bool = True, demo: bool = False,
+                 dghub: bool = False, gateway=None, on_closed=None) -> None:
         import tkinter as tk
         from tkinter import ttk
         from dghub_plugin.hotkey import RegisteredF8Hotkey
@@ -210,6 +230,12 @@ class NativeApp:
 
         self.root = root
         self.settings_path = settings_path
+        self.dghub = dghub
+        self.gateway = gateway
+        self.on_closed = on_closed
+        self.log_folder = (settings_path.parent if dghub else HERE) / "logs"
+        self.window_title = "HELLDIVER DG-LAB · DGHub" if dghub else "HELLDIVER DG-LAB"
+        self.stop_label = "停止读取" if dghub else "停止全部"
         self.settings = native_settings.load(settings_path)
         self.messages = queue.Queue(maxsize=40)
         self.worker = None
@@ -231,8 +257,9 @@ class NativeApp:
         self._session_ui_key = None
         self._editors_key = None
         self.hotkey = RegisteredF8Hotkey()
-        self.hotkey.start()
-        root.title("HELLDIVER DG-LAB")
+        if not dghub or gateway is not None:
+            self.hotkey.start()
+        root.title(self.window_title)
         root.geometry("1152x768")
         root.minsize(780, 570)
         native_ui.install(root)
@@ -256,7 +283,8 @@ class NativeApp:
         root.after(100, self.poll)
         self.update_connection_controls()
         if autodetect:
-            root.after(100, self.refresh_networks)
+            if not dghub:
+                root.after(100, self.refresh_networks)
             if not self.settings["guide_seen"]:
                 root.after_idle(self.begin_guide)
 
@@ -270,8 +298,8 @@ class NativeApp:
         header = ttk.Frame(self.root, padding=(18, 11), style="Header.TFrame")
         header.pack(fill="x")
         ui.mark(header).pack(side="left")
-        ttk.Label(header, text="HELLDIVER DG-LAB", style="Brand.TLabel").pack(side="left", padx=10)
-        self.stop_button = ttk.Button(header, text="停止全部", style="Danger.TButton", command=self.stop)
+        ttk.Label(header, text=self.window_title, style="Brand.TLabel").pack(side="left", padx=10)
+        self.stop_button = ttk.Button(header, text=self.stop_label, style="Danger.TButton", command=self.stop)
         self.stop_button.pack(side="right")
         self.toggle_button = ttk.Button(header, text="开始反馈   F8", style="Accent.TButton", command=self.toggle)
         self.toggle_button.pack(side="right", padx=(10, 8))
@@ -316,7 +344,7 @@ class NativeApp:
 
     def _build_overview(self, parent, tk, ttk, ui):
         page = ttk.Frame(parent, style="Page.TFrame")
-        header = ui.page_heading(page, "HELLDIVER DG-LAB", "运行总览")
+        header = ui.page_heading(page, self.window_title, "运行总览")
         ttk.Button(header, text="反馈规则", style="Accent.TButton",
                    command=lambda: self.navigate("feedback")).pack(side="right", anchor="s")
         panels = ui.SplitPanels(page)
@@ -341,7 +369,8 @@ class NativeApp:
 
         output = ttk.Frame(panels.right, padding=16)
         output.pack(fill="x")
-        ttk.Label(output, text="A/B 输出", style="Section.TLabel").pack(anchor="w")
+        output_title = "A/B 请求" if self.dghub else "A/B 输出"
+        ttk.Label(output, text=output_title, style="Section.TLabel").pack(anchor="w")
         self.output_mode = tk.StringVar(value="等待读取")
         ttk.Label(output, textvariable=self.output_mode, style="Muted.TLabel").pack(anchor="w", pady=(4, 4))
         self.output_values = {}
@@ -417,8 +446,24 @@ class NativeApp:
         device.pack(fill="x")
         heading = ttk.Frame(device)
         heading.pack(fill="x")
-        ttk.Label(heading, text="DG-LAB 设备", style="Section.TLabel").pack(side="left")
+        device_title = "DGHub 设备" if self.dghub else "DG-LAB 设备"
+        ttk.Label(heading, text=device_title, style="Section.TLabel").pack(side="left")
         ttk.Label(heading, textvariable=self.device_text, style="Muted.TLabel").pack(side="right")
+        if self.dghub:
+            ttk.Label(device, text="「开始读取」使用 DGHub 设备。「仅测试识别」只在本机模拟反馈。",
+                      style="Muted.TLabel", wraplength=360).pack(anchor="w", pady=(8, 5))
+            actions = ttk.Frame(device)
+            actions.pack(fill="x")
+            self.connect_button = ttk.Button(actions, text="开始读取", style="Accent.TButton",
+                                             command=lambda: self.start("dghub"))
+            self.connect_button.pack(side="left", padx=(0, 6))
+            self.preview_button = ttk.Button(actions, text="仅测试识别", command=lambda: self.start("mock"))
+            self.preview_button.pack(side="left")
+            ttk.Button(device, text="实测顺序", style="Quiet.TButton",
+                       command=self.test_steps).pack(anchor="w", pady=(6, 0))
+            ttk.Label(page, textvariable=self.notice, style="PageNote.TLabel",
+                      wraplength=690, justify="left").pack(fill="x", pady=(10, 2))
+            return page
         ttk.Label(device, text="连接网卡", style="Muted.TLabel").pack(anchor="w", pady=(8, 5))
         self.network = ttk.Combobox(device, state="readonly", width=22)
         self.network.pack(fill="x")
@@ -516,6 +561,8 @@ class NativeApp:
             return
         self.guide_index = max(0, index)
         page, title, text = _GUIDE_STEPS[self.guide_index]
+        if self.dghub and page == "sources":
+            text = "在 DGHub 连接设备。在本页点「开始读取」，进入任务并等到新读数后，按 F8 开启反馈。"
         if page == "rules":
             self.hp_page.begin_guide()
         self.show_page(page)
@@ -587,11 +634,17 @@ class NativeApp:
 
     def update_connection_controls(self) -> None:
         busy = self.is_running() or self.closing or self.permissions_busy
-        self.connect_button.configure(state="normal" if not busy and not self.network_busy and self.networks else "disabled")
-        self.preview_button.configure(state="disabled" if busy else "normal")
-        self.network.configure(state="disabled" if busy or self.network_busy else "readonly")
-        self.refresh_button.configure(state="disabled" if busy or self.network_busy else "normal")
-        self.permissions_button.configure(state="disabled" if busy else "normal")
+        if self.dghub:
+            ready = self.gateway is not None and not self.gateway.finished.is_set()
+            for button in (self.connect_button, self.preview_button):
+                button.configure(state="normal" if ready and not busy else "disabled")
+        else:
+            self.connect_button.configure(
+                state="normal" if not busy and not self.network_busy and self.networks else "disabled")
+            self.preview_button.configure(state="disabled" if busy else "normal")
+            self.network.configure(state="disabled" if busy or self.network_busy else "readonly")
+            self.refresh_button.configure(state="disabled" if busy or self.network_busy else "normal")
+            self.permissions_button.configure(state="disabled" if busy else "normal")
         self.custom_select.configure(state="disabled" if busy else "normal")
         self.custom_clear.configure(state="disabled" if busy else "normal")
         self.log_field.configure(state="disabled" if busy else "normal")
@@ -618,11 +671,18 @@ class NativeApp:
             return
         self._session_ui_key = key
         if self.stopping:
-            text, hint = "正在停止", "正在结束读取与连接，并清除 A/B 输出。"
+            hint = ("正在结束读取并申请 A/B 归零。" if self.dghub else
+                    "正在结束读取与连接，并清除 A/B 输出。")
+            text = "正在停止"
         elif self.worker is None:
-            text, hint = "反馈未启动", "到「数据与设备」连接 APP，或选择「仅测试识别」。"
+            hint = ("到「数据与设备」点「开始读取」，或选「仅测试识别」。" if self.dghub else
+                    "到「数据与设备」连接 APP，或选择「仅测试识别」。")
+            text = "反馈未启动"
         elif worker_mode and not paired:
-            text, hint = "等待 APP 配对", "用 DG-LAB APP 扫描「数据与设备」中的配对码。"
+            if self.dghub:
+                text, hint = "等待 DGHub 设备", "在 DGHub 连接设备后即可启用反馈。"
+            else:
+                text, hint = "等待 APP 配对", "用 DG-LAB APP 扫描「数据与设备」中的配对码。"
         elif running:
             text = "反馈已开启" if worker_mode else "模拟反馈已开启"
             hint = ("已启用的规则在条件满足时输出。" if worker_mode else "当前是识别预览，输出仅在本机模拟。")
@@ -672,10 +732,12 @@ class NativeApp:
 
     def start(self, mode: str) -> None:
         from tkinter import messagebox
-        if mode not in ("dglab", "mock"):
+        if mode not in (("dghub", "mock") if self.dghub else ("dglab", "mock")):
             raise ValueError("连接模式无效")
+        if self.dghub and (self.gateway is None or self.gateway.finished.is_set()):
+            return
         if self.is_running() or self.permissions_busy or self.closing:
-            self.notice.set("已有读取会话。修改设置后请先停止全部。")
+            self.notice.set("已有读取会话。修改设置前请先停止读取。")
             return
         try:
             settings = copy.deepcopy(self.settings)
@@ -694,19 +756,29 @@ class NativeApp:
         except (ValueError, OSError, RecursionError) as exc:
             messagebox.showerror("无法开始", str(exc), parent=self.root)
             return
-        self.qr_image = None
-        self.qr_label.configure(image="", text="正在生成连接…" if mode == "dglab" else "仅测试识别，无需扫码")
+        if not self.dghub:
+            self.qr_image = None
+            self.qr_label.configure(image="", text="正在生成连接…" if mode == "dglab" else "仅测试识别，无需扫码")
+            self.device_text.set("等待配对" if mode == "dglab" else "识别预览")
         self._bridge_status = {}
         self._status_key = None
-        self.device_text.set("等待配对" if mode == "dglab" else "识别预览")
-        self.worker = SessionWorker(self.settings, mode == "dglab", self.messages)
+        if self.dghub:
+            self.worker = SessionWorker(self.settings, mode == "dghub", self.messages,
+                                        gateway=self.gateway if mode == "dghub" else None,
+                                        log_folder=self.log_folder)
+        else:
+            self.worker = SessionWorker(self.settings, mode == "dglab", self.messages)
         self.stopping = False
         self.worker.start()
         self.update_connection_controls()
-        self.notice.set("正在启动内置后端，等待扫码，反馈保持暂停…" if mode == "dglab" else "正在启动只读预览…")
+        if self.dghub:
+            self.notice.set("正在开始读取，反馈保持暂停。" if mode == "dghub" else
+                            "识别预览已启动。F8 只控制本机模拟，不会向 DGHub 请求反馈。")
+        else:
+            self.notice.set("正在启动内置后端，等待扫码，反馈保持暂停…" if mode == "dglab" else "正在启动只读预览…")
 
     def toggle(self) -> None:
-        if not self.stopping and self.worker is not None and self.worker.is_alive():
+        if not self.closing and not self.stopping and self.worker is not None and self.worker.is_alive():
             if self.toggle_button.instate(("disabled",)):
                 self.notice.set(self.session_detail.get())
                 return
@@ -718,8 +790,9 @@ class NativeApp:
         if self.worker is not None:
             self.worker.stop()
             self.notice.set("正在停止并清除输出…")
-            self.qr_image = None
-            self.qr_label.configure(image="", text="连接已结束，二维码已失效")
+            if not self.dghub:
+                self.qr_image = None
+                self.qr_label.configure(image="", text="连接已结束，二维码已失效")
         self.update_connection_controls()
 
     def feedback_settings(self) -> None:
@@ -732,7 +805,7 @@ class NativeApp:
         import tkinter as tk
         from tkinter import messagebox, ttk
         if self.is_running():
-            messagebox.showinfo("显示与强度表", "请先点“停止全部”，再修改设置。", parent=self.root)
+            messagebox.showinfo("显示与强度表", "请先点顶部的停止按钮，再修改设置。", parent=self.root)
             return
         window = tk.Toplevel(self.root)
         window.title("显示与原生反馈强度表")
@@ -753,7 +826,7 @@ class NativeApp:
         def persist():
             try:
                 if self.is_running():
-                    raise ValueError("请先停止全部，再修改显示设置。")
+                    raise ValueError("请先停止读取，再修改显示设置。")
                 settings = copy.deepcopy(self.settings)
                 for key, variable in entries.items():
                     value = variable.get().strip()
@@ -816,11 +889,14 @@ class NativeApp:
                 _set_text(self.custom_data, " · ".join([manifest.name, *shown]))
         bridge = self._bridge_status = snapshot["bridge"]
         hardware = bool(self.worker and self.worker.hardware)
-        mode = "真机" if hardware else "识别预览"
-        if hardware:
+        mode = "DGHub" if self.dghub and hardware else "真机" if hardware else "识别预览"
+        if hardware and not self.dghub:
             _set_text(self.device_text, "已配对" if bridge.get("paired") else "等待配对")
         reason = bridge.get("last_error") or state.reason or bridge.get("reason") or "running"
-        info = _REASONS.get(reason, reason)
+        if self.dghub and hardware and reason in ("connection_changed", "not_paired"):
+            info = "DGHub 设备连接已变化" if reason == "connection_changed" else "等待 DGHub 连接设备"
+        else:
+            info = _REASONS.get(reason, reason)
         key = (state.valid, state.dead, reason, bridge.get("enabled"), bridge.get("paired"))
         if key != self._status_key:
             self._status_key = key
@@ -840,7 +916,9 @@ class NativeApp:
     def show_output(self, outputs, *, hardware=False):
         from src.waveforms import WAVEFORM_NAMES
 
-        _set_text(self.output_mode, "已发送强度" if hardware else "模拟输出" if outputs else "等待读取")
+        mode = ("请求强度 %" if self.dghub and hardware and outputs else "已发送强度" if hardware
+                else "模拟输出" if outputs else "等待读取")
+        _set_text(self.output_mode, mode)
         for channel, (strength, wave) in self.output_values.items():
             value = outputs.get(channel, {})
             level = value.get("strength", 0)
@@ -886,6 +964,12 @@ class NativeApp:
         self.add_history(*entries)
 
     def poll(self) -> None:
+        if self.gateway is not None and not self.closing:
+            if self.gateway.finished.is_set():
+                self.close()
+            else:
+                preview = self.worker is not None and not self.worker.hardware
+                _set_text(self.device_text, "仅模拟" if preview else "已连接" if self.gateway.paired else "等待设备连接")
         if self.hotkey.consume():
             self.toggle()
         snapshot = None
@@ -931,9 +1015,10 @@ class NativeApp:
                 self.stopping = False
                 self._bridge_status = {}
                 self._status_key = None
-                self.qr_image = None
-                self.qr_label.configure(image="", text="连接已结束，二维码已失效")
-                self.device_text.set("设备未连接")
+                if not self.dghub:
+                    self.qr_image = None
+                    self.qr_label.configure(image="", text="连接已结束，二维码已失效")
+                    self.device_text.set("设备未连接")
                 self.update_connection_controls()
                 self.status.set("已停止")
                 self.data.set("等待任务内的新读数")
@@ -944,19 +1029,24 @@ class NativeApp:
                 self.active_feedback.set("")
                 self.add_history("已停止读取和反馈")
                 self.custom_data.set("")
-                self.notice.set("已停止。可以修改设置，或点“连接 APP”重新扫码。")
+                self.notice.set("已停止。可修改设置，再点「开始读取」。" if self.dghub else
+                                "已停止。可以修改设置，或点“连接 APP”重新扫码。")
                 self.overlay.close()
         if snapshot is not None:
             self.show_state(snapshot)
         if self.closing and (self.worker is None or not self.worker.is_alive()):
             self.hotkey.close()
-            self.root.destroy()
+            try:
+                if self.on_closed is not None:
+                    self.on_closed()
+            finally:
+                self.root.destroy()
             return
         self.root.after(100, self.poll)
 
     def open_logs(self) -> None:
-        folder = HERE / "logs"
-        folder.mkdir(exist_ok=True)
+        folder = self.log_folder
+        folder.mkdir(parents=True, exist_ok=True)
         os.startfile(str(folder))
 
     def open_source_guide(self):
@@ -971,12 +1061,20 @@ class NativeApp:
     def open_debug(self) -> None:
         import tkinter as tk
         from native_debug_gui import DebugApp
-        files = sorted((HERE / "logs").glob("native_test_*.jsonl"), key=lambda item: item.stat().st_mtime)
-        path = files[-1] if files else HERE / "logs/native_feedback.jsonl"
+        files = sorted(self.log_folder.glob("native_test_*.jsonl"), key=lambda item: item.stat().st_mtime)
+        path = files[-1] if files else self.log_folder / "native_feedback.jsonl"
         DebugApp(tk.Toplevel(self.root), path, 50)
 
     def test_steps(self) -> None:
         from tkinter import messagebox
+        if self.dghub:
+            messagebox.showinfo("实测顺序", "1. 在舰桥按 F9，开启 native state monitor 的 Diagnostics。\n"
+                                "2. 选择「仅测试识别」，进入任务核对部位状态。按 F8 可模拟反馈。\n"
+                                "3. 点「停止读取」，设置反馈规则和 A/B 播放优先级。\n"
+                                "4. 需要实际输出时，在 DGHub 确认设备与波形，选择「开始读取」。\n"
+                                "5. 在有效任务读数下按 F8 启停。断流或重新连接后需再次手动启动。",
+                                parent=self.root)
+            return
         messagebox.showinfo("实测顺序", "1. 选择手机所在局域网的网卡，点“连接 APP”，用 DG-LAB APP 扫码。\n"
                             "2. 进入任务，确认 HP、体力和针数更新，按 F8 开始反馈。\n"
                             "3. R-36 开枪、切枪、切回、拉栓；最后通牒打空再装填。\n"
