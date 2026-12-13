@@ -15,8 +15,10 @@ from tkinter import ttk
 
 try:
     from monitor import TailReader, format_weapon
+    from native_hud import INJURY_NAMES, injury_summary
 except ImportError:  # pragma: no cover - package-style import
     from .monitor import TailReader, format_weapon
+    from .native_hud import INJURY_NAMES, injury_summary
 
 DEFAULT_LOG = Path(__file__).with_name("logs") / "native_feedback.jsonl"
 
@@ -42,6 +44,9 @@ def _hp_text(record: dict) -> str:
 def _break_text(record: dict) -> str:
     if not record.get("valid") or record.get("dead"):
         return "—"
+    parts = record.get("injury_parts")
+    if isinstance(parts, list) and all(isinstance(p, str) and p in INJURY_NAMES for p in parts):
+        return injury_summary(tuple(parts))
     return {"both": "双腿", "single": "单腿", "none": "未断"}.get(record.get("leg_break"), "未确认")
 
 
@@ -162,7 +167,7 @@ class DebugApp:
                                       fg=DIM, font=("Consolas", 10))
         self.posture_label.pack(anchor="e")
 
-        self.leg_label = tk.Label(self.root, text="断腿状态  —", bg=BG, fg=DIM,
+        self.leg_label = tk.Label(self.root, text="部位状态  —", bg=BG, fg=DIM,
                                   font=("Microsoft YaHei UI", 15, "bold"))
         self.leg_label.pack(anchor="w", padx=12, pady=4)
 
@@ -183,9 +188,9 @@ class DebugApp:
         columns = ("time", "t", "gen", "hp", "sta", "limbs", "stim", "debuff", "ab", "events")
         self.tree = ttk.Treeview(frame, columns=columns, show="headings")
         widths = {"time": 100, "t": 75, "gen": 45, "hp": 85, "sta": 55,
-                  "limbs": 115, "stim": 65, "debuff": 150, "ab": 60, "events": 360}
+                  "limbs": 218, "stim": 65, "debuff": 150, "ab": 60, "events": 360}
         for column in columns:
-            self.tree.heading(column, text="断腿状态" if column == "limbs" else column.upper())
+            self.tree.heading(column, text="部位状态" if column == "limbs" else column.upper())
             self.tree.column(column, width=widths[column], anchor="w")
         scroll = ttk.Scrollbar(frame, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=scroll.set)
@@ -235,7 +240,7 @@ class DebugApp:
         gen = record.get("generation")
         events = _event_text(record)
         tags = ("command",) if events else ("normal",)
-        if record.get("dead") or record.get("leg_break") in ("single", "both"):
+        if record.get("dead") or record.get("injury_parts") or record.get("leg_break") in ("single", "both"):
             tags = ("severe",)
         if record.get("reason"):
             events = " ".join(filter(None, [record["reason"], events]))
@@ -265,8 +270,8 @@ class DebugApp:
             text=f"STIM {stim if stim is not None else '--'}"
                  + (f"/{cap}" if cap else ""))
         text = _break_text(record)
-        color = RED if text in ("单腿", "双腿") else GREEN if text == "未断" else DIM
-        self.leg_label.configure(text=f"断腿状态  {text}", fg=color)
+        color = DIM if text in ("—", "未确认") else GREEN if text in ("无", "未断") else RED
+        self.leg_label.configure(text=f"部位状态  {text}", fg=color)
         self.gen_label.configure(text=f"gen {record.get('generation')}")
         t = record.get("t")
         self.t_label.configure(text="t --" if t is None else f"t {t:.2f}")

@@ -7,7 +7,7 @@ import math
 import re
 
 from icon_feedback import PARTS
-from native_hud import FeedbackCommand
+from native_hud import FeedbackCommand, INJURY_NAMES
 from src.feedback_mixer import RuleLayer, bounded_number
 from src.waveforms import WAVEFORM_V3
 
@@ -22,6 +22,9 @@ _NUMERIC = {"number", "integer"}
 _PART_NAMES = dict(zip(PARTS, ("胸", "左臂", "右臂", "左腿", "右腿")))
 _WEAPONS = {"eruptor": "R-36", "ultimatum": "最后通牒", "recoilless": "无后坐力炮",
             "autocannon": "机炮（实验性）", "spear": "飞矛（实验性）", "airburst": "空爆（实验性）"}
+_INJURY_FIELDS = {part: ("limb.chest.bleeding" if part == "chest" else f"limb.{part}.broken")
+                  for part in INJURY_NAMES}
+_ARM_BREAKS = {"both": "双臂", "single": "单臂", "none": "未断"}
 _LEG_BREAKS = {"both": "双腿", "single": "单腿", "none": "未断"}
 _RETIRED_TIERS = frozenset(f"limb.{part}.tier" for part in PARTS)
 _CHAMBERS = {"ready": "就绪", "empty": "空膛", "bolt_cycle_required": "待拉栓"}
@@ -47,6 +50,11 @@ def available_fields(manifest=None) -> dict:
         "stim.capacity": _field("治疗针容量（推断）", "integer", "治疗针"),
         "stim.self": _field("确认自扎针事件", "boolean", "治疗针"),
         "stim.heal": _field("检测到回血事件", "boolean", "治疗针"),
+        **{key: _field(INJURY_NAMES[part], "boolean", "肢体与 DEBUFF")
+           for part, key in _INJURY_FIELDS.items()},
+        "limb.arm_break": _field("断臂状态", "text", "肢体与 DEBUFF", _ARM_BREAKS),
+        "limb.any_arm_broken": _field("至少一条手臂断伤", "boolean", "肢体与 DEBUFF"),
+        "limb.injury_count": _field("归零部位数", "integer", "肢体与 DEBUFF"),
         "limb.leg_break": _field("断腿状态", "text", "肢体与 DEBUFF", _LEG_BREAKS),
         "limb.any_leg_broken": _field("至少一条腿断伤", "boolean", "肢体与 DEBUFF"),
         "limb.icon_count": _field("已确认 DEBUFF 图标数", "integer", "肢体与 DEBUFF"),
@@ -164,6 +172,12 @@ def observations(state, *, source=None, commands=(), self_stim=False, heal_detec
                    "stim.heal": "heal_pulse" in kinds or heal_detected})
 
     # Use the exact same state as the HUD. Unknown is absent, never "healed".
+    injuries = state.injury_parts
+    if injuries is not None:
+        values.update({key: part in injuries for part, key in _INJURY_FIELDS.items()})
+        values["limb.arm_break"] = state.arm_break
+        values["limb.any_arm_broken"] = state.arm_break != "none"
+        values["limb.injury_count"] = len(injuries)
     if state.leg_break is not None:
         values["limb.leg_break"] = state.leg_break
         values["limb.any_leg_broken"] = state.leg_break != "none"

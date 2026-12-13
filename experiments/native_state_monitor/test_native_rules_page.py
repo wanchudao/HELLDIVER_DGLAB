@@ -116,6 +116,24 @@ class CustomRulesPageTests(unittest.TestCase):
         self.assertEqual(rule["mode"], "sustain")
         self.assertEqual(rule["conditions"], [dict(field="limb.leg_break", operator="eq", value="single")])
 
+    def test_zero_injury_fields_can_be_selected_and_saved(self):
+        page = self.page
+        page.focus_category("limb")
+        page.new_button.invoke()
+        expected = ["limb.arm_right.broken", "limb.arm_left.broken", "limb.leg_left.broken",
+                    "limb.leg_right.broken", "limb.chest.bleeding", "limb.any_arm_broken"]
+        for i, key in enumerate(expected):
+            if i:
+                page._add_button.invoke()
+            row = page._conditions[i]
+            self._choose_field(row, key)
+            self.assertIs(row.collect()["value"], True)
+        page._enabled.set(True)
+        page._save_button.invoke()
+        rule, = native_settings.load(self.path)["feedback_rules"]
+        self.assertEqual([c["field"] for c in rule["conditions"]], expected)
+        self.assertTrue(rule["enabled"])
+
     def test_weapon_rule_uses_real_catalog_and_persists_conditions_and_playback(self):
         self.page.focus_category("weapon")
         self.page.new_button.invoke()

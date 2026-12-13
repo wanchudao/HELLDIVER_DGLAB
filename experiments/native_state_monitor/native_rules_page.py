@@ -458,7 +458,7 @@ class CustomRulesPage(ttk.Frame):
                 raise ValueError(f"{label}需要填写有效数字。") from None
         validated = validate_rules([rule])[0]
         if rule["enabled"] and not validated["enabled"]:
-            raise ValueError("旧损伤档位已停用。请改用断腿状态或已确认的部位图标。")
+            raise ValueError("旧损伤档位已停用。请改用对应的断伤、胸部流血或画面图标条件。")
         return validated
 
     def save_rule(self):

@@ -17,7 +17,7 @@ _DEATH_MODES = {
 }
 _BUILT_INS = {
     "stim": "内置治疗反馈",
-    "limb": "内置肢体反馈",
+    "limb": "内置图标反馈（画面）",
     "death": "内置死亡反馈",
 }
 
@@ -64,11 +64,11 @@ class FeedbackPage(ttk.Frame):
         stim = self._card(body, "治疗针", "读取剩余针数，确认自扎针和治疗事件。", "stim")
         self._built_in(stim, "stim")
         self._button(stim, "治疗强度与波形", app.feedback_settings)
-        limb = self._card(body, "肢体与 DEBUFF", "自定义断腿规则直接读取游戏标记。请在 F9 开启 Diagnostics，无需图标模板。", "limb")
+        limb = self._card(body, "肢体与 DEBUFF", "在 F9 开启 Diagnostics。自定义规则按各部位归零判断左右断臂、断腿和胸部流血，恢复到正数即解除。无需画面图标。", "limb")
         self._built_in(limb, "limb")
         self._wrap_label(limb, textvariable=app.icon_asset_status).pack(fill="x", pady=(1, 3))
         self._button(limb, "图标读取设置", lambda: app.navigate("sources"))
-        self._button(limb, "肢体强度表", app.display_settings)
+        self._button(limb, "图标强度表", app.display_settings)
         death = self._card(body, "死亡与复活", "以确认的死亡或复活状态作为条件。", "death")
         self._built_in(death, "death")
         self.death_status, _ = self._setting_row(death, "死亡模式", "打开设置", app.feedback_settings)

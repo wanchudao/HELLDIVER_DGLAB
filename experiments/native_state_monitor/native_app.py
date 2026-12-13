@@ -793,8 +793,8 @@ class NativeApp:
             icon_text = icon_text or ("无" if icons.get("red_boxes_present") is False else "未确认")
         weapon = format_weapon(state.weapon)
         held = f"\n{state.retained_weapon_text}" if state.retained_weapon_text else ""
-        legs = f"\n{state.leg_signal_text}" if state.leg_signal_text else ""
-        _set_text(self.data, f"当前武器   {weapon or '—'}{held}{legs}\n部位图标   {icon_text}")
+        injuries = f"\n{state.injury_signal_text}" if state.injury_signal_text else ""
+        _set_text(self.data, f"当前武器   {weapon or '—'}{held}{injuries}\n画面图标   {icon_text}")
         custom = snapshot.get("custom_source")
         if custom is None:
             _set_text(self.custom_data, "")

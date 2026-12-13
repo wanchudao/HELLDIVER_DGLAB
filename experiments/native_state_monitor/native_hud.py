@@ -5,7 +5,7 @@ memory, injects, or writes game files.  The Tk overlay is optional and only
 paints the data this process reads from the log.
 
 Display modes:
-  standard  - HP, stamina, native leg status and confirmed icons
+  standard  - HP, stamina, native injuries and confirmed icons
   compact   - one line
   streamer  - tiny always-visible, borderless, click-through overlay
 
@@ -29,6 +29,25 @@ try:
 except ImportError:  # pragma: no cover - package-style import
     from .monitor import Monitor, Observation, format_weapon, parse_observation  # type: ignore
     from .zone_label_probe import decode_zone  # type: ignore
+
+
+# Same order as display_levels: chest, left/right arms, left/right legs.
+# Keep game data separate from optional visual icon observations.
+INJURY_NAMES = {"chest": "胸部流血", "arm_left": "左臂断伤", "arm_right": "右臂断伤",
+                "leg_left": "左腿断伤", "leg_right": "右腿断伤"}
+
+
+def injury_summary(parts: tuple[str, ...]) -> str:
+    names = []
+    for pair, title in (("arm", "双臂断伤"), ("leg", "双腿断伤")):
+        left, right = pair + "_left", pair + "_right"
+        if left in parts and right in parts:
+            names.append(title)
+        else:
+            names.extend(INJURY_NAMES[p] for p in (left, right) if p in parts)
+    if "chest" in parts:
+        names.append(INJURY_NAMES["chest"])
+    return " · ".join(names) or "无"
 
 
 @dataclass(frozen=True)
@@ -58,8 +77,8 @@ class HudState:
     weapon_probe: dict | None = None
     hp_value: float | None = None
     hp_max: float | None = None
-    # Zone data identifies the layout for older log formats. Its numeric
-    # levels serve diagnostics only and never drive a break rule.
+    # A validated wide sample carries five independent zero/nonzero states.
+    # A narrow sample is too coarse for that rule. Keep its leg flags only.
     zone_wide: str | None = None
     flag_word: int | None = None
     # This is independent of 'weapon', which always describes the current hand.
@@ -79,7 +98,7 @@ class HudState:
 
     @property
     def leg_flags(self) -> int | None:
-        """Read two game flags. The field format selects the bit positions."""
+        """Diagnostic bits, also used for legs on the legacy narrow layout."""
         if not self.valid or self.dead or self.flag_word is None:
             return None
         wide = self.zone_wide is not None
@@ -92,16 +111,48 @@ class HudState:
         return (self.flag_word >> (47 if wide else 46)) & 3
 
     @property
+    def injury_parts(self) -> tuple[str, ...] | None:
+        """None is unknown. An empty tuple is an observed, uninjured player."""
+        if not self.valid or self.dead or self.zone_wide is None:
+            return None
+        levels = self.display_levels
+        if levels is None:
+            return None
+        return tuple(name for name, value in zip(INJURY_NAMES, levels) if value == 0)
+
+    def _break_pair(self, left: str, right: str) -> str | None:
+        parts = self.injury_parts
+        if parts is None:
+            return None
+        return ("none", "single", "both")[int(left in parts) + int(right in parts)]
+
+    @property
+    def arm_break(self) -> str | None:
+        return self._break_pair("arm_left", "arm_right")
+
+    @property
     def leg_break(self) -> str | None:
-        # An individual bit means one leg. Its side is not yet verified.
+        if self.zone_wide is not None:
+            return self._break_pair("leg_left", "leg_right")
         return {0: "none", 1: "single", 2: "single", 3: "both"}.get(self.leg_flags)
 
     @property
-    def leg_signal_text(self) -> str:
+    def limb_signal(self) -> str | None:
+        """The command-line mock has one sustained layer shared by all injuries."""
+        parts = self.injury_parts
+        if parts is None:
+            return self.leg_break
+        return "injured" if parts else "none"
+
+    @property
+    def injury_signal_text(self) -> str:
         if not self.valid or self.dead:
             return ""
-        if self.raw is None and self.zone_wide is None:
-            return "断腿状态  未读取，请检查 F9 的 Diagnostics"
+        parts = self.injury_parts
+        if parts is not None:
+            return f"部位状态  {injury_summary(parts)}"
+        if self.raw is None:
+            return "部位状态  未读取，请检查 F9 的 Diagnostics"
         label = {"none": "未断", "single": "单腿", "both": "双腿"}.get(self.leg_break, "未确认")
         return f"断腿状态  {label}"
 
@@ -273,7 +324,7 @@ class FeedbackCommand:
 
 
 class LimbFeedbackController:
-    """Command-line simulation of native leg breaks, with no tier pulses."""
+    """Command-line simulation of native injuries, with no tier pulses."""
 
     def __init__(self, config: LimbFeedbackConfig | None = None) -> None:
         self.config = config or LimbFeedbackConfig()
@@ -288,16 +339,16 @@ class LimbFeedbackController:
         return self._started is not None
 
     def update(self, signal: str | None, now: float) -> list[FeedbackCommand]:
-        if signal not in ("single", "both") or not math.isfinite(now):
+        if signal not in ("single", "both", "injured") or not math.isfinite(now):
             active = self.sustain_active
             self.reset()
-            return [FeedbackCommand("sustain_stop", reason="leg_break_cleared")] if active else []
+            return [FeedbackCommand("sustain_stop", reason="injury_cleared")] if active else []
         if self._blocked or self.config.sustain_mode == "off":
             return []
         if self._started is None:
             self._started = now
             return [FeedbackCommand("sustain_start", strength=self.config.sustain_strength,
-                                    reason="leg_break")]
+                                    reason="native_injury")]
         if (self.config.sustain_mode == "capped"
                 and now - self._started >= self.config.sustain_max_seconds):
             self._started = None
@@ -519,6 +570,10 @@ class NativeFeedbackLogger:
             "zone_wide_levels": state.display_levels if state.zone_wide is not None else None,
             "leg_flags": state.leg_flags,
             "leg_break": state.leg_break,
+            "arm_break": state.arm_break,
+            "injury_parts": state.injury_parts,
+            "injury_source": ("zone_zero" if state.injury_parts is not None else
+                              "legacy_leg_flags" if state.leg_break is not None else None),
             "stim": state.stim_current,
             "stim_capacity": state.stim_capacity,
             "commands": [
@@ -605,7 +660,7 @@ class HudFeedback:
             self.stim.reset()
             self._avatar = avatar
         active = state.valid and not state.dead
-        commands.extend(self.limb.update(state.leg_break, now))
+        commands.extend(self.limb.update(state.limb_signal, now))
         commands.extend(self.stim.update(state, now))
         if self.mock is None:
             return commands, None
@@ -675,7 +730,7 @@ def render(state: HudState, mode: str = "standard", *, show_estimates: bool = Fa
     if state.retained_weapon_text:
         separator = " | " if mode == "compact" else "\n"
         weapon = separator.join(part for part in (weapon, state.retained_weapon_text) if part)
-    signal = state.leg_signal_text
+    signal = state.injury_signal_text
     icons = None
     if state.icon_count is not None:
         names = {"chest": "CHEST", "arm_left": "LA", "arm_right": "RA",
@@ -761,7 +816,7 @@ def run_feed(log_path: str, *, feedback: LimbFeedbackConfig | None = None,
                 state = replace(state, icon_count=icons["count"],
                                 icon_parts=tuple(icons["parts"]))
             now = state.now if state.now is not None else time.monotonic()
-            commands = limb.update(state.leg_break, now)
+            commands = limb.update(state.limb_signal, now)
             commands += stim.update(state, now)
             if mock is not None:
                 mock.tick(now, limb.sustain_active)

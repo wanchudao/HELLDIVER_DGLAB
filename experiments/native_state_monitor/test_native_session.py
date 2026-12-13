@@ -111,7 +111,7 @@ class NativeSessionTests(unittest.TestCase):
         self.feed(zone_health_sample=None, flags=[flags, None, None],
                   zone_diagnostic=dict(status="read", lua_type="string", value=zone), **extra)
 
-    def test_leg_rules_follow_native_flags_only_across_both_mixer_modes(self):
+    def test_leg_rules_follow_zero_with_or_without_flags_across_both_mixer_modes(self):
         for priority in (False, True):
             with self.subTest(priority=priority):
                 self.settings["playback_priority"]["enabled"] = priority
@@ -124,16 +124,16 @@ class NativeSessionTests(unittest.TestCase):
                 self._leg_frame(0)
                 self.assertTrue(self.session.set_enabled(True))
                 for mask, levels, expected in [
-                        (0, "ffffffffff55ffff", (0, 0)), (0, "ffffffffff00ffff", (0, 0)),
-                        (1, "ffffffffffffffff", (9, 0)), (2, "ffffffffff00ffff", (9, 0)),
-                        (3, "ffffffffff00ffff", (9, 11)), (3, "ffffffffff77ffff", (9, 11)),
-                        (0, "ffffffffff00ffff", (0, 0)), (3, "ffffffffffffffff", (9, 11)),
-                        (None, "ffffffffff00ffff", (0, 0))]:
+                        (0, "ffffffffff55ffff", (0, 0)), (0, "ffffffffff00ffff", (9, 11)),
+                        (1, "ffffffffffffffff", (0, 0)), (2, "ffffffffff00ffff", (9, 11)),
+                        (3, "ffffffffff70ffff", (9, 0)), (3, "ffffffffff77ffff", (0, 0)),
+                        (0, "ffffffffff07ffff", (9, 0)), (3, "ffffffffffffffff", (0, 0)),
+                        (None, "ffffffffff00ffff", (9, 11))]:
                     self._leg_frame(mask, levels)
                     self.assertEqual(tuple(a[0] for a in self.hp_output()), expected)
                     self.assertIsNone(self.session.state.icon_observation)
-                self._leg_frame(3)
-                self._leg_frame(3, hp=0)
+                self._leg_frame(3, "ffffffffff00ffff")
+                self._leg_frame(3, "ffffffffff00ffff", hp=0)
                 self.assertFalse(self.session.active_rules)
                 self.assertEqual(tuple(a[0] for a in self.hp_output()), (0, 0))
                 self._leg_frame(0, avatar_generation=1)
@@ -144,21 +144,55 @@ class NativeSessionTests(unittest.TestCase):
             conditions=[dict(field="limb.leg_break", operator="eq", value="both")])])
         self._leg_frame(0)
         self.assertTrue(self.session.set_enabled(True))
-        self._leg_frame(3)
-        self.assertEqual([c.reason for c in self.session.last_commands], ["both"])
         self._leg_frame(3, "ffffffffff00ffff")
+        self.assertEqual([c.reason for c in self.session.last_commands], ["both"])
+        self._leg_frame(0, "ffffffffff003fff")
         self.assertFalse(self.session.last_commands)
         self.clock += .75
         self.session.poll()
         self.assertFalse(self.bridge.enabled)
         self.assertEqual(self.hp_output()[0][0], 0)
-        self._leg_frame(3)
+        self._leg_frame(3, "ffffffffff00ffff")
         self.assertEqual(self.hp_output()[0][0], 0)
         self.assertTrue(self.session.set_enabled(True))
-        self._leg_frame(3)
+        self._leg_frame(3, "ffffffffff00ffff")
         self.session.set_enabled(False)
-        self._leg_frame(3)
+        self._leg_frame(3, "ffffffffff00ffff")
         self.assertEqual(self.hp_output()[0][0], 0)
+
+    def test_five_zero_rules_only_confirm_active_parts_and_stop_on_lost_read(self):
+        fields = ("limb.chest.bleeding", "limb.arm_left.broken", "limb.arm_right.broken",
+                  "limb.leg_left.broken", "limb.leg_right.broken")
+        for priority in (False, True):
+            self.settings["playback_priority"]["enabled"] = priority
+            self.configure_rules([dict(id=f"part{i}", name=f"part{i}", mode="sustain",
+                strength_a=7, strength_b=11,
+                conditions=[dict(field=field, operator="eq", value=True)])
+                for i, field in enumerate(fields)])
+            self._leg_frame(None)
+            self.assertTrue(self.session.set_enabled(True))
+            for i in range(5):
+                for value in (15, 9, 3, 1, 0, 0, 1):
+                    z = list("f" * 16)
+                    z[-2-i] = format(value, "x")
+                    self._leg_frame(None, "".join(z))
+                    self.assertEqual(tuple(self.session.active_rules), (f"part{i}",) if not value else ())
+                    self.assertEqual(tuple(c[0] for c in self.hp_output()), (7, 11) if not value else (0, 0))
+            self._leg_frame(None, "ffffffffff00000f")
+            self.assertEqual(set(self.session.active_rules), {f"part{i}" for i in range(5)})
+            self._leg_frame(None, "ffffffffff700fff")
+            self.assertEqual(set(self.session.active_rules), {"part2", "part3"})
+            self._leg_frame(None, "ffffffffff700fff")
+            self.assertFalse(self.session.last_commands)
+            self.feed(zone_health_sample=None)
+            self.assertFalse(self.session.active_rules)
+            self.assertEqual(tuple(c[0] for c in self.hp_output()), (0, 0))
+            self._leg_frame(None, "ffffffffffffff0f")
+            self.assertEqual(tuple(self.session.active_rules), ("part0",))
+            self._leg_frame(None, "ffffffffffffff0f", hp=0)
+            self.assertFalse(self.session.active_rules)
+            self._leg_frame(None, avatar_generation=1)
+            self.assertFalse(self.session.active_rules)
 
     def _start_ultimatum_rule(self):
         self.configure_rules([dict(
