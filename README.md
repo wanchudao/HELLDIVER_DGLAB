@@ -1,10 +1,12 @@
 # 绝地潜兵 2 × 郊狼 · HELLDIVER DG-LAB
 
-**[下载 R8 独立版](https://github.com/wanchudao/HELLDIVER_DGLAB/releases/download/r8-preview-20261213/HELLDIVER_R8_Preview_20261213_Injuries_Windows_x64.zip)**　｜　**[下载 R8 DGHub 插件 0.2.0](https://github.com/wanchudao/HELLDIVER_DGLAB/releases/download/r8-preview-20261213/HELLDIVER_DGHub_R8_0.2.0_windows_x64.zip)**　｜　[Windows x64 公开测试版与校验值](https://github.com/wanchudao/HELLDIVER_DGLAB/releases/tag/r8-preview-20261213)
+**[下载 R8 独立版 · 12 月 15 日更新](https://github.com/wanchudao/HELLDIVER_DGLAB/releases/download/r8-preview-20261213/HELLDIVER_R8_Preview_20261215_Support_Windows_x64.zip)**　｜　**[下载 R8 DGHub 插件 0.2.0](https://github.com/wanchudao/HELLDIVER_DGLAB/releases/download/r8-preview-20261213/HELLDIVER_DGHub_R8_0.2.0_windows_x64.zip)**　｜　[Windows x64 公开测试版与校验值](https://github.com/wanchudao/HELLDIVER_DGLAB/releases/tag/r8-preview-20261213)
 
 血量只剩 19%，体力只剩 12%，心跳和呼吸谁先来？在 R8 里，你可以让 A 通道播心跳，B 通道播呼吸。两条规则同时生效，按 **F8** 就能一起暂停。
 
 R8 通过游戏端组件写入的本地日志读取生命值、体力、治疗针、部位伤势和部分装备状态。你可以自己设定触发条件、波形、时长和两路优先级。首次体验可选「仅测试识别」，无需连接手机或设备。
+
+[本次更新的 SHA-256](https://github.com/wanchudao/HELLDIVER_DGLAB/releases/download/r8-preview-20261213/HELLDIVER_R8_Preview_20261215_Support_Windows_x64.zip.sha256) · [12 月 13 日原包](https://github.com/wanchudao/HELLDIVER_DGLAB/releases/download/r8-preview-20261213/HELLDIVER_R8_Preview_20261213_Injuries_Windows_x64.zip)
 
 ## 选哪个版本
 
@@ -76,7 +78,8 @@ R8 通过游戏端组件写入的本地日志读取生命值、体力、治疗�
 ## 开发与旧版资料
 
 - [R8 DGHub 插件源码和构建说明](https://github.com/wanchudao/HELLDIVER_DGLAB/tree/codex/helldiver-r8-dghub) · [插件 SHA-256](https://github.com/wanchudao/HELLDIVER_DGLAB/releases/download/r8-preview-20261213/HELLDIVER_DGHub_R8_0.2.0_windows_x64.zip.sha256)
-- R8 独立版的[对应源码](https://github.com/wanchudao/HELLDIVER_DGLAB/tree/r8-preview-20261213)、[构建方法](https://github.com/wanchudao/HELLDIVER_DGLAB/blob/r8-preview-20261213/docs/build_native_r8.md)和[安装与验证说明](https://github.com/wanchudao/HELLDIVER_DGLAB/blob/r8-preview-20261213/docs/releases/native-r8-preview.md)。开发中的代码位于 [R8 分支](https://github.com/wanchudao/HELLDIVER_DGLAB/tree/codex/helldiver-r8)。
+- 12 月 15 日独立版的[源码](https://github.com/wanchudao/HELLDIVER_DGLAB/tree/c7bd8b5a69c7f7d0f065c237936767a4a5b5ac10)和[构建说明](https://github.com/wanchudao/HELLDIVER_DGLAB/blob/c7bd8b5a69c7f7d0f065c237936767a4a5b5ac10/docs/build_native_r8.md)。
+- 12 月 13 日独立版的[对应源码](https://github.com/wanchudao/HELLDIVER_DGLAB/tree/r8-preview-20261213)、[构建方法](https://github.com/wanchudao/HELLDIVER_DGLAB/blob/r8-preview-20261213/docs/build_native_r8.md)和[安装与验证说明](https://github.com/wanchudao/HELLDIVER_DGLAB/blob/r8-preview-20261213/docs/releases/native-r8-preview.md)。开发中的代码位于 [R8 分支](https://github.com/wanchudao/HELLDIVER_DGLAB/tree/codex/helldiver-r8)。
 - 旧版画面识别工具的 [DGHub 插件指南](docs/dghub_plugin_guide.md)、[独立版 Beta 3 指南](docs/main_official_guide.md)、[多分辨率设置与回退](docs/resolution_testing_20261017.md)和[旧版完整说明](https://github.com/wanchudao/HELLDIVER_DGLAB/blob/ab4bc8409d85f21ff6a222ab122392f9a816874e/README.md)。旧版 1440p 和 4K 适配为实验性推算。
 
 ## 来源与许可
@@ -84,3 +87,17 @@ R8 通过游戏端组件写入的本地日志读取生命值、体力、治疗�
 本项目是非官方社区工具，与 Arrowhead、PlayStation / Sony、DG-LAB 无隶属关系。游戏端组件基于 luka189 的 NarrowHUD，免费分发并保留原许可。Chef 和 Arsenal 由各自作者提供。
 
 请查看[波形来源与非商业用途声明](docs/waveform_sources.md)、[第三方说明](docs/third_party_notices.md)及包内 `Notices`、`LICENSES`。各组件遵循各自的许可，项目公开不代表获得第三方素材或商标的商业授权。
+
+## HELLDIVERS 2 × SQUAD
+
+在[《绝地潜兵 2》](https://github.com/wanchudao/HELLDIVER_DGLAB)里，你可以让 A 通道在血量偏低时模拟心跳，让 B 通道在体力不足时模拟呼吸。在[《Squad》](https://github.com/wanchudao/SQUAD_DGLAB)里，你可以给流血、濒死和压制（BETA）分别设置波形，驾驶员和炮手还能共享车况。
+
+两款工具都支持 DG-LAB 郊狼设备，按你玩的游戏选择对应版本即可。
+
+## 赛博乞讨
+
+**你在游戏里被电，我在现实里交电费。**
+
+如果玩得开心，欢迎请开发者喝杯咖啡。12 月 15 日更新的独立桌面版在左侧最下方增加了「赛博乞讨」，点开后可以用微信扫码赞助。所有功能免费使用。
+
+连接设备请用「数据与设备」里的 APP 配对码。
