@@ -23,6 +23,9 @@ brand_icon = brand_image(256, Path(BRAND).expanduser() if BRAND else None)
 brand_icon.save(ICON)
 
 optional_data = []
+support_code = NATIVE / "wechat_support.png"
+if support_code.is_file():
+    optional_data.append((str(support_code), "."))
 if BRAND:
     brand_asset = Path(workpath) / "branding.png"
     brand_icon.save(brand_asset)

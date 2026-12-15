@@ -24,6 +24,7 @@ SELECTED = "#40392b"
 GREEN = "#98caa8"
 RED = "#efada7"
 FONT = "Microsoft YaHei UI"
+SUPPORT_CODE = Path(__file__).resolve().with_name("wechat_support.png")
 NUMERIC = "Bahnschrift"
 _DISABLED = "#989da8"
 _FIELD_HOVER = "#383d47"
@@ -226,6 +227,18 @@ class Details(ttk.Frame):
 
     def toggle(self):
         self.set_open(not self.opened)
+
+
+def support_image(parent):
+    """Use only the local square QR asset. A missing image disables the optional page."""
+    try:
+        with Image.open(SUPPORT_CODE, formats=["PNG"]) as image:
+            if image.width != image.height:
+                return None
+            code = image.convert("RGB").resize((190, 190), Image.Resampling.LANCZOS)
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return None
+    return ImageTk.PhotoImage(code, master=parent)
 
 
 def brand_image_path() -> Path | None:

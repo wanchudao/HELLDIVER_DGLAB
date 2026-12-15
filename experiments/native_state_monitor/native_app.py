@@ -291,6 +291,11 @@ class NativeApp:
             button = ttk.Button(rail, text=title, style="Nav.TButton", command=lambda page=key: self.navigate(page))
             button.pack(fill="x", pady=(0, 4))
             self.nav_buttons[key] = button
+        support_code = ui.support_image(rail)
+        if support_code is not None:
+            support = ttk.Button(rail, text="赛博乞讨", style="Nav.TButton", command=lambda: self.navigate("support"))
+            support.pack(side="bottom", fill="x", pady=(4, 0))
+            self.nav_buttons["support"] = support
         ttk.Button(rail, text="使用导航", style="Nav.TButton", command=self.begin_guide).pack(side="bottom", fill="x")
         overlay_button = ttk.Menubutton(rail, textvariable=self.overlay_button_text, direction="above")
         overlay_menu = tk.Menu(overlay_button, tearoff=False, bg=ui.PANEL, fg=ui.TEXT,
@@ -313,6 +318,23 @@ class NativeApp:
         self.pages = {"overview": self._build_overview(page, tk, ttk, ui), "rules": self.hp_page,
                       "feedback": self.feedback_page, "custom": self.custom_rules_page, "priority": self.priority_page,
                       "presets": self.presets_page, "sources": self._build_sources(page, ttk, ui)}
+        if support_code is not None:
+            self.pages["support"] = self._build_support(page, ttk, ui, support_code)
+
+    def _build_support(self, parent, ttk, ui, code):
+        page = ttk.Frame(parent, style="Page.TFrame")
+        ui.page_heading(page, "HELLDIVER DG-LAB", "赛博乞讨")
+        panel = ttk.Frame(page, padding=18)
+        panel.pack(fill="x")
+        ttk.Label(panel, text="你在游戏里被电，我在现实里交电费。", foreground=ui.YELLOW,
+                  font=(ui.FONT, 15, "bold"), wraplength=480, justify="center").pack()
+        ttk.Label(panel, text="如果玩得开心，欢迎请开发者喝杯咖啡。", style="Muted.TLabel").pack(pady=(10, 2))
+        ttk.Label(panel, text="赞助完全自愿，所有功能免费使用。", style="Muted.TLabel").pack()
+        ttk.Separator(panel).pack(fill="x", padx=16, pady=16)
+        ttk.Label(panel, text="微信扫码赞助", style="Section.TLabel").pack(pady=(0, 12))
+        page.support_image = code  # Keep the Tk image alive across navigation.
+        ttk.Label(panel, image=code, padding=0).pack()
+        return page
 
     def _build_overview(self, parent, tk, ttk, ui):
         page = ttk.Frame(parent, style="Page.TFrame")
@@ -486,6 +508,8 @@ class NativeApp:
 
     def navigate(self, page):
         if self.guide_running:
+            if page == "support":
+                return
             self.step_guide(0, page=page)
         else:
             self.show_page(page)
@@ -500,6 +524,8 @@ class NativeApp:
         if self.guide_running:
             return
         self._guide_return = self.active_page
+        if "support" in self.nav_buttons:
+            self.nav_buttons["support"].state(["disabled"])
         self.guide_index = 0
         self.guide.pack(fill="x", pady=(0, 12), before=self.pages[self.active_page])
         self.presets_page.update_controls()
@@ -526,6 +552,8 @@ class NativeApp:
 
     def finish_guide(self):
         self.guide_index = None
+        if "support" in self.nav_buttons:
+            self.nav_buttons["support"].state(["!disabled"])
         self.guide.pack_forget()
         self.hp_page.end_guide()
         self.presets_page.update_controls()
@@ -1063,10 +1091,22 @@ def main() -> int:
             app.stop()
             app.notice.set("界面发生错误，输出已停止。请查看 logs/native_app.log。")
         root.report_callback_exception = callback_error
+        smoke_failed = False
         if args.smoke:
+            from native_ui import SUPPORT_CODE
+            if SUPPORT_CODE.is_file():
+                button = app.nav_buttons.get("support")
+                if button is not None:
+                    button.invoke()
+                    root.update_idletasks()
+                smoke_failed = app.active_page != "support"
+                app.nav_buttons["overview"].invoke()
+                smoke_failed |= app.active_page != "overview"
+                if smoke_failed:
+                    logging.error("Bundled support page check failed")
             root.after(600, app.close)
         root.mainloop()
-        return 0
+        return 2 if smoke_failed else 0
     except (OSError, ValueError) as exc:
         messagebox.showerror("HELLDIVER 启动失败", str(exc), parent=root)
         root.destroy()

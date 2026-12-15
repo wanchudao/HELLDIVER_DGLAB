@@ -32,6 +32,8 @@ npm ci --omit=dev --prefix packaging/backend
 
 ## 可选本地资源
 
+将含白边的正方形微信收款码 PNG 放在 `experiments/native_state_monitor/wechat_support.png`，建议分辨率为 380 × 380。构建时会随桌面版打包，源文件由 Git 忽略。正常启动仍显示总览，点击左侧最下方的「赛博乞讨」才会显示收款码。缺图或图片无效时隐藏入口。打包后运行 `--smoke` 也会检查随包图片能否载入。
+
 默认构建使用程序绘制的波形图标。需要替换时，可以将自有 `branding.png` 放在 EXE 同目录，或在打开程序前设置 `HELLDIVER_BRANDING_FILE` 指向完整的本地 PNG。源码构建也可通过同一变量给 PyInstaller 指定要打包的图标。
 
 视觉 DEBUFF 需要一套可读取的本地图标模板。将 `chest.png`、`arm_left.png`、`arm_right.png`、`leg_left.png`、`leg_right.png` 放入 EXE 同目录下的 `icon_cnn/templates`，或在打开程序前设置 `HELLDIVER_HUD_TEMPLATE_DIR` 指向该目录。每张模板须能以灰度图读入，尺寸为 48×48 像素，且应包含有明暗差异的图案。构建时同一变量也可指定随包的模板目录。识别以处于前台的 1920×1080 游戏客户区为准。缺少模板时界面会提示，依赖图标的反馈不可用，原生部位规则和 HP 反馈仍可配置和运行。
